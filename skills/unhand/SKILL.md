@@ -8,7 +8,7 @@ license: AGPL-3.0-only
 
 The user works in a page on their own computer. You do the part a program cannot: read their photos. The user has the last word, but do not make them check hundreds of letters.
 
-Run `scripts/unhand.py` from this skill's folder with `python3`, or `python` or `py` on Windows. It needs `numpy`, `opencv-python-headless` and `pillow`; if one is missing, ask before you install it.
+Run `scripts/unhand.py` from this skill's folder with `python3`, or `python` or `py` on Windows. It needs `numpy`, `opencv-python-headless` and `pillow`; if one is missing, ask before you install it. With `pymupdf` as well, the page reads typed PDF files by itself, in a moment; without it every PDF comes to you.
 
 ## Whose handwriting
 
@@ -21,12 +21,12 @@ Do this first, whatever the user asked for:
 1. Run `app` in the background. It opens the page in the browser and prints its address. The page starts in English and remembers the language the user picks at its top, so do not set it. Use `--lang ar` or `en` only if the user asks you to change it. If a page is already open, it opens that one again.
 2. Run `wait` in the background too. While it runs, the page knows you are there. If your shell cannot notify you when a command ends, run `wait --seconds 500` in the foreground and repeat it.
 
-The page does the rest: the first time it asks for photos and a name, later it lists the saved handwritings and offers a new one. There the user answers about unclear letters, sees which letters and signs are missing, writes the text, chooses what stands in for a missing sign, colors, aligns and moves words, and saves the PDF. Every document is saved by itself and listed on the first screen. It also offers two ready handwritings, `sample-arabic` and `sample-english`, for a user who has no photos yet. They belong to other people, so do not add the user's photos to them. If the user already sent photos in the chat, tell them to add the same files in the page, or read them from the chat as in step 2 and skip the page.
+The page does the rest: the first time it asks for photos and a name, later it lists the saved handwritings and offers a new one. There the user answers about unclear letters, sees which letters and signs are missing, writes the text, chooses what stands in for a missing sign, colors, aligns and moves words, and saves the PDF. Every document is saved by itself and listed on the first screen. It also offers three ready handwritings, `sample-arabic`, `sample-arabic-2` and `sample-english`, for a user who has no photos yet. They belong to other people, so do not add the user's photos to them. If the user already sent photos in the chat, tell them to add the same files in the page, or read them from the chat as in step 2 and skip the page.
 
 `wait` ends when the page needs you and prints what to do. **After each job, run `wait` again**, until it says the page was closed.
 
 - *Photos to read*: do step 2 for each one.
-- *Text of a file*: the user picked a PDF or a picture and is waiting. Read the file, write its text to a UTF-8 file with equations as LaTeX between `$` signs tables as rows and the notes for lines and pages (see step 3), then `text FILE`. Keep the layout of the original: which lines are centered or on the other side, the numbers of lists, and where a page ends on purpose. Tell the user about drawings or graphs, which are left out.
+- *Text of a file*: the user picked a picture, a scan or a PDF the page cannot read, and **waits at a locked text field**, so do only this and do it fast. Open all the pictures it names in one step, and in the next step send the text: `text -` takes it from the input, `text FILE` from a UTF-8 file. Do not write a test page or check anything in between. Equations go as LaTeX between `$` signs, tables as rows, with the notes for lines and pages (see step 3). Keep the layout of the original: which lines are centered or on the other side, the numbers of lists, and where a page ends on purpose. Tell the user about drawings or graphs, which are left out.
 
 The line at the bottom of the page shows the user what runs now, your steps included.
 

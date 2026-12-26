@@ -85,6 +85,36 @@ def borrow(name):
     part.rename(to)
 
 
+def refresh():
+    """A newer version of the skill can bring a better ready handwriting. The old copy is set aside, not deleted."""
+    for name in ready():
+        old, new = HOME / name, READY / name
+        if (old / "hand.json").exists():
+            made = [json.loads((d / "hand.json").read_text("utf-8")).get("made", 1) for d in (old, new)]
+            if made[0] < made[1]:
+                (HOME / ".replaced").mkdir(exist_ok=True)
+                old.rename(HOME / ".replaced" / f"{name}-{int(time.time())}")
+                borrow(name)
+
+
+def request(new=None):
+    """The file whose text the page waits for: id, state, files, text."""
+    f = HOME / "document.json"
+    if new is None:
+        for _ in range(5):
+            try:
+                return json.loads(f.read_text("utf-8"))
+            except FileNotFoundError:
+                return {}
+            except (OSError, ValueError):
+                time.sleep(.03)
+        return {}
+    tmp = HOME / f"document.{os.getpid()}"
+    tmp.write_text(json.dumps(new, ensure_ascii=False), "utf-8")
+    swap(tmp, f)
+    return new
+
+
 class Store:
     def __init__(self, name, create=False):
         if not re.fullmatch(r"[\w-]([\w -]{0,38}[\w-])?", name) or re.fullmatch(RESERVED, name, re.I):

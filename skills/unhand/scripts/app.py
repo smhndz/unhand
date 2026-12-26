@@ -20,6 +20,7 @@ from PIL import Image, ImageColor, ImageOps
 
 import formula
 import papers
+import pdffile
 import picker
 import practice
 import reader
@@ -237,16 +238,28 @@ class App:
         if kind in textfile.KINDS or textfile.is_html(data):
             self.tell("file")
             return dict(text=textfile.read(data, kind))
+        self.tell("file")
+        got = pdffile.text(data) if data[:1024].find(b"%PDF") >= 0 else None
+        if got:
+            return dict(text=got[0], left=got[1])
         if not agent_here():
             raise ValueError("no agent")
+        for f in store_.HOME.glob("document*.*"):
+            if f.suffix != ".json":
+                f.unlink(missing_ok=True)
         f = store_.HOME / f"document.{re.sub('[^a-z0-9]', '', kind)[:8]}"
         f.write_bytes(data)
-        (store_.HOME / "document.json").write_text(json.dumps(dict(state="waiting", file=str(f))), "utf-8")
-        return dict(waiting=True)
+        d = dict(id=time.time_ns() // 1000, state="waiting", files=pdffile.light(data, store_.HOME) or [str(f)])
+        store_.request(d)
+        return dict(waiting=True, id=d["id"])
 
-    def document(self, _):
-        """The text the agent read from a PDF or a picture, once it is there."""
-        d = json.loads((store_.HOME / "document.json").read_text("utf-8"))
+    def document(self, q):
+        """The text the agent read from a scan or a picture, once it is there. stop: the user does not want it any more."""
+        d = store_.request()
+        if d.get("id") != q["id"]:
+            return dict(agent=False)
+        if q.get("stop"):
+            store_.request(dict(d, state="stopped"))
         return dict(text=d.get("text"), agent=agent_here() or d["state"] == "reading")
 
     def typed(self, q):
@@ -470,6 +483,9 @@ def serve(lang, open_page):
         return
     if lang:
         store_.keep(dict(lang=lang))
+    store_.refresh()
+    if store_.request().get("state") in ("waiting", "reading"):  # asked for by a page that is gone
+        store_.request(dict(store_.request(), state="stopped"))
     app, key, seen = App(), secrets.token_urlsafe(12), {"idle": 0}
     html = (Path(__file__).parent / "app.html").read_text("utf-8")
     actions = {n: getattr(app, n) for n in ("alive", "keep", "state", "new", "photo", "start", "typed", "nextphoto",
@@ -573,8 +589,8 @@ def serve(lang, open_page):
 
 def wait(seconds):
     """Return when a handwriting has photos to read, or when the page is gone."""
-    left, lost = seconds or float("inf"), 0
-    while left > 0:
+    end, lost, asked = time.monotonic() + (seconds or float("inf")), 0, 0
+    while time.monotonic() < end:
         beat()
         for f in store_.HOME.glob("*/job.json"):
             try:
@@ -595,19 +611,22 @@ def wait(seconds):
                         print(" ", p["file"])
                 print(f'Run read on each one with --name "{s.name}", check its sheet, then: ready --name "{s.name}"')
                 return
-        f = store_.HOME / "document.json"
-        d = json.loads(f.read_text("utf-8")) if f.exists() else {}
+        d = store_.request()
         if d.get("state") == "waiting":
-            f.write_text(json.dumps(dict(d, state="reading")), "utf-8")
+            store_.request(dict(d, state="reading"))
             note("document")
-            print(f"the user wants the text of this file in their handwriting: {d['file']}\n"
-                  "Write its text to a UTF-8 file, equations as LaTeX between $ signs,\n"
-                  "[center] before a centered line, --- new page --- where a page ends on purpose, then: text FILE")
+            print("the user is waiting at a locked page for the text of this file:", *d["files"], sep="\n  ")
+            print("Open all of it at once, then send the text straight away, with no test page and no other step before it:\n"
+                  "text - <<'END'\n...\nEND\n"
+                  "(or write it to a UTF-8 file, then: text FILE)\n"
+                  "Equations as LaTeX between $ signs, tables as | a | b | rows, [center] before a centered line,\n"
+                  "--- new page --- where a page ends on purpose")
             return
-        lost = 0 if running() else lost + 1
-        if lost > 5:
-            print("the page was closed")
-            return
-        time.sleep(2)
-        left -= 2
+        if time.monotonic() - asked > 2:
+            asked = time.monotonic()
+            lost = 0 if running() else lost + 1
+            if lost > 5:
+                print("the page was closed")
+                return
+        time.sleep(.25)
     print("no photos yet. Run wait again")

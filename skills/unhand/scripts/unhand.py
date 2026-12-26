@@ -17,7 +17,7 @@ import app
 import picker
 import reader
 import writer
-from store import HOME, Store, forms, learn, note, sheet, text_of
+from store import HOME, Store, forms, learn, note, request, sheet, text_of
 
 COLORS = {"blue": "#182a78", "black": "#1c1c20", "red": "#a81c24", "green": "#14613a"}
 
@@ -153,8 +153,13 @@ def do_ready(a):
 
 
 def do_text(a):
-    f = HOME / "document.json"
-    f.write_text(json.dumps(dict(state="done", text=Path(a.file).read_text("utf-8-sig")), ensure_ascii=False), "utf-8")
+    text = sys.stdin.buffer.read().decode("utf-8-sig") if a.file == "-" else Path(a.file).read_text("utf-8-sig")
+    d = request()
+    if d.get("state") != "reading":
+        sys.exit("the user stopped this, so the page does not take the text. Run wait again")
+    if not text.strip():
+        sys.exit("the text is empty")
+    request(dict(d, state="done", text=text))
     note("textdone")
     print("the page shows the text")
 
@@ -195,7 +200,7 @@ def main():
     c.add_argument("--seconds", type=int, default=0, help="give up after this long (default: never)")
     cmd("ready", do_ready, "all photos are read: let the page ask about unclear letters")
     c = cmd("text", do_text, "give the page the text of a file the user asked for")
-    c.add_argument("file")
+    c.add_argument("file", help="a UTF-8 text file, or - to read the text from the input")
     c = cmd("problem", do_problem, "tell the user on the page why the photos cannot be used")
     c.add_argument("message")
     c = cmd("fix", do_fix, "correct one piece from the chat")

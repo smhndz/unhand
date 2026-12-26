@@ -79,7 +79,7 @@ Each letter keeps all the shapes you gave it. The tool rotates between them and 
 
 ## Install
 
-Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow`.
+Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page.
 
 **Claude Code**
 
@@ -103,7 +103,7 @@ Then say: *open unhand*. The page starts in English. Press **العربية** at
 - On the Arabic page the agent also had to drop or correct dozens of pieces before the words read well.
 - Neat writing with space between the lines works best. Joined-up English and tightly stacked Arabic need more corrections from you.
 - Math and Greek signs have been tried only with computer-made sign pages, not yet with signs a person wrote.
-- The agent has to be running to read new photos, PDF files and pictures. Writing with a saved handwriting, and Word, HTML or text files, work without it.
+- A typed PDF, Word, HTML or text file is read on your computer, usually in about a second. The agent has to be running for photos, scans, and PDF files with equations or columns, which take longer. The text field stays locked until the text is there.
 - The ready handwritings were made from one page each, so some letters have a single shape. The Arabic one has no آ, and the page offers ا in its place.
 - Arabic vowel marks and tanween are left out.
 - Your handwriting and documents stay in `~/.unhand` on your computer. The agent does see the photos you send it.
@@ -127,4 +127,4 @@ Learn only your own handwriting, or one whose owner agreed. It is not for signat
 
 Copyright (C) 2026 [smhndz](https://github.com/smhndz). The code is under the [GNU AGPL 3.0](LICENSE): you may use, change and share it, but a version you share or run for others online must keep this notice and offer its source under the same license. The pages you write with it are yours.
 
-The two ready handwritings come from open data sets: [SAQR](https://doi.org/10.5281/zenodo.21800018) (CC BY 4.0) and [NIST Special Database 19](https://www.nist.gov/srd/nist-special-database-19). See [their credits](skills/unhand/hands/CREDITS.md).
+The three ready handwritings, two Arabic and one English, come from open data sets: [SAQR](https://doi.org/10.5281/zenodo.21800018) (CC BY 4.0) and [NIST Special Database 19](https://www.nist.gov/srd/nist-special-database-19). See [their credits](skills/unhand/hands/CREDITS.md).

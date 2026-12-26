@@ -95,7 +95,7 @@ class Hand:
             self.where.setdefault(tok, []).append((num, i, into, out))
             if ar and i not in p["bare"] and i not in p["whole"]:
                 self.shapes.setdefault((S.body(tok, out), into, out), []).append((num, i))
-            if tok in S.MARKS and (owner == i + 1).any():
+            if tok in S.MARKS and i not in p["whole"] and (owner == i + 1).any():
                 self.keep_mark(p, i, S.MARKS[tok])
 
     @staticmethod
@@ -166,7 +166,8 @@ class Hand:
         if S.is_arabic(tok):
             nxt = i < n - 1 and links[i]
             need = S.MARKS.get(tok)
-            if not need or self.donors(need[2]):
+            own = {o[1:3] for o in out if o[3] is None and o[4] == 0}
+            if len(own) < 3 and (not need or self.donors(need[2])):  # enough real samples are better than borrowed dots
                 shape = S.body(tok, nxt)
                 for num, a in self.shapes.get((shape, prev_link, nxt), []):
                     if self.pieces[num]["toks"][a] != tok:
@@ -260,7 +261,7 @@ class Hand:
         p, cut = self.pieces[num], self.cutting(num, a, count)
         img, base, c0, c1 = cut["full"], cut["base"], cut["c0"], cut["c1"]
         if donor in S.MARKS:
-            img, base, shift = self.dress(self.stroked(cut, p, donor), base, p, c0, c1, S.MARKS[donor], cut["bare"])
+            img, base, shift = self.dress(self.stroked(cut, p, donor), base, p, c0, c1, S.MARKS[donor], cut["bare"], .22 if donor == "ز" else .5)
             c0, c1 = c0 + shift, c1 + shift
         elif donor is not None:
             img = self.stroked(cut, p, donor)
@@ -301,8 +302,9 @@ class Hand:
         keep = [i for i in range(1, n) if st[i, cv2.CC_STAT_HEIGHT] > .55 * p["unit"]]
         return np.where(np.isin(lab, keep), cut["full"], cut["bare"]) if keep else cut["bare"]
 
-    def dress(self, img, base, p, c0, c1, how, body):
-        """Put borrowed dots on a letter that has the right shape but other dots. body: the letter without any stroke."""
+    def dress(self, img, base, p, c0, c1, how, body, at):
+        """Put borrowed dots on a letter that has the right shape but other dots. body: the letter without any stroke.
+        at: how far along the letter they go; over the curve of ز they would make it a ن."""
         _, side, count = how
         stock = self.marks.get(count)
         if stock:
@@ -320,7 +322,7 @@ class Hand:
         g = int(p["unit"] * 1.6)
         img, body = np.pad(img, g), np.pad(body, g)
         h, w = m.shape
-        cx = int((c0 + c1) / 2 + g + self.rng.uniform(-.05, .05) * p["unit"])
+        cx = int(c0 + (c1 - c0) * at + g + self.rng.uniform(-.05, .05) * p["unit"])
         rows = np.where((body[:, max(0, cx - w // 2):cx + w // 2 + 1] > .3).any(1))[0]
         if not len(rows):
             rows = np.array([int(base + g)])
