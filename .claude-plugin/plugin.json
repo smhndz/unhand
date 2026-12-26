@@ -1,0 +1,11 @@
+{
+  "name": "unhand",
+  "version": "0.1.0",
+  "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables and equations with it as a PDF.",
+  "author": {
+    "name": "smhndz",
+    "url": "https://github.com/smhndz"
+  },
+  "repository": "https://github.com/smhndz/unhand",
+  "license": "AGPL-3.0-only"
+}

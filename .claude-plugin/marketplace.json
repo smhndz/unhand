@@ -1,0 +1,13 @@
+{
+  "name": "unhand",
+  "owner": {
+    "name": "smhndz"
+  },
+  "plugins": [
+    {
+      "name": "unhand",
+      "source": "./",
+      "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables and equations with it as a PDF."
+    }
+  ]
+}
