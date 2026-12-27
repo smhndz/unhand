@@ -53,7 +53,7 @@ Fractions, powers, roots, sums, integrals, limits, matrices and Greek letters wo
 
 ![Five solved examples: an integral, a system, a limit, a matrix product and a sum](assets/examples-en.png)
 
-![A quadratic equation solved in Arabic, from right to left, with a table](assets/equation-ar.png)
+![A quadratic equation solved in an Arabic text, with a table](assets/equation-ar.png)
 
 ## Tables
 
