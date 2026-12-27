@@ -1,0 +1,50 @@
+name: Report a problem / الإبلاغ عن مشكلة
+description: Something in unhand does not work as it should / شيء في unhand لا يعمل كما يجب
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: 'Write in English or Arabic. This page is public, so leave out names, private documents and photos of a handwriting you do not want others to have.
+
+
+      اكتب بالعربية أو الإنكليزية. هذه الصفحة عامة، فلا تضع أسماء أو مستندات خاصة أو صور خط لا تريد أن يحصل عليه غيرك.'
+- type: textarea
+  id: what
+  attributes:
+    label: What you did, and what happened / ما الذي فعلته، وما الذي حدث
+    description: 'Say where: learning a handwriting, writing on the page, a table, an equation, a diagram, or saving. A picture of the page helps.
+
+      اذكر أين: تعلّم الخط، أو الكتابة على الورقة، أو جدول، أو معادلة، أو مخطط، أو الحفظ. وصورة الصفحة تساعد.'
+  validations:
+    required: true
+- type: dropdown
+  id: agent
+  attributes:
+    label: AI agent / المساعد
+    options:
+    - Claude Code
+    - Codex
+    - Cursor
+    - Antigravity CLI
+    - GitHub Copilot CLI
+    - OpenCode
+    - Pi
+    - Gemini CLI
+    - Another one (name it below)
+  validations:
+    required: true
+- type: dropdown
+  id: system
+  attributes:
+    label: System / النظام
+    options:
+    - Windows
+    - macOS
+    - Linux
+  validations:
+    required: true
+- type: textarea
+  id: error
+  attributes:
+    label: Error text, versions, anything else / نص الخطأ والإصدارات وأي شيء آخر
