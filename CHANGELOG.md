@@ -38,6 +38,10 @@
 - A handwriting can be deleted from the page.
 - A notice when the same document is open in two windows.
 
+**More agents**
+
+- It now installs in Codex, Antigravity CLI, GitHub Copilot CLI, OpenCode, Pi and Gemini CLI, not only in Claude Code. Cursor has its own files too, not tried in Cursor yet. The [README](README.md#install) has the command for each.
+
 **Faster**
 
 - Only the words that changed are written again.
@@ -97,6 +101,10 @@ To update in Claude Code, open `/plugin`, go to **Installed**, choose unhand and
 - يُضاف نص الملف المرفق بعد نصك ولا يحل محله.
 - يمكنك حذف خط محفوظ من الصفحة.
 - تنبيه عند فتح المستند نفسه في نافذتين.
+
+**في برامج أكثر**
+
+- صارت تُثبَّت في Codex و Antigravity CLI و GitHub Copilot CLI و OpenCode و Pi و Gemini CLI، وليس في Claude Code فقط. ولها ملفات خاصة بـ Cursor لم تُجرَّب فيه بعد. والأوامر كلها في [صفحة الأداة](README.ar.md#التثبيت).
 
 **أسرع**
 

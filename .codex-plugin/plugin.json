@@ -1,0 +1,43 @@
+{
+  "name": "unhand",
+  "version": "0.3.0",
+  "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables, equations and diagrams with it as a PDF.",
+  "author": {
+    "name": "smhndz",
+    "url": "https://github.com/smhndz"
+  },
+  "homepage": "https://github.com/smhndz/unhand",
+  "repository": "https://github.com/smhndz/unhand",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "handwriting",
+    "arabic",
+    "pdf",
+    "equations",
+    "diagrams"
+  ],
+  "skills": "./skills/",
+  "hooks": {},
+  "interface": {
+    "displayName": "Unhand",
+    "shortDescription": "Writes documents in your own handwriting",
+    "longDescription": "Unhand learns your handwriting from photos, Arabic or English, on your computer, and writes new text, tables, equations and diagrams with it as a PDF or a photo.",
+    "developerName": "smhndz",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Open unhand.",
+      "Write this text in my handwriting."
+    ],
+    "websiteURL": "https://github.com/smhndz/unhand",
+    "supportURL": "https://github.com/smhndz/unhand/issues",
+    "brandColor": "#274A41",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg",
+    "screenshots": []
+  }
+}

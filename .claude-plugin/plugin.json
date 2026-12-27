@@ -6,6 +6,14 @@
     "name": "smhndz",
     "url": "https://github.com/smhndz"
   },
+  "homepage": "https://github.com/smhndz/unhand",
   "repository": "https://github.com/smhndz/unhand",
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "handwriting",
+    "arabic",
+    "pdf",
+    "equations",
+    "diagrams"
+  ]
 }

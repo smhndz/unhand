@@ -4,7 +4,12 @@
 
 <p align="center"><b>خط يدك، يتعلمه من الصور. عربي وإنكليزي.</b></p>
 
-<p align="center"><a href="#كيف-تعمل">كيف تعمل</a> · <a href="#المعادلات">المعادلات</a> · <a href="#الجداول">الجداول</a> · <a href="#المخططات">المخططات</a> · <a href="#التثبيت">التثبيت</a> · <a href="CHANGELOG.md#العربية">الجديد</a> · <a href="README.md">English</a></p>
+<p align="center">
+  <a href="#التثبيت"><img src="https://img.shields.io/badge/works_in-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_Copilot_%7C_OpenCode_%7C_Pi-d97757" alt="تعمل في Claude Code و Codex و Antigravity و Copilot و OpenCode و Pi"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2f6feb" alt="الرخصة: AGPL-3.0"></a>
+</p>
+
+<p align="center"><a href="#التثبيت">التثبيت</a> · <a href="#كيف-تعمل">كيف تعمل</a> · <a href="#المعادلات">المعادلات</a> · <a href="#الجداول">الجداول</a> · <a href="#المخططات">المخططات</a> · <a href="CHANGELOG.md#العربية">الجديد</a> · <a href="README.md">English</a></p>
 
 تفتح الأداة صفحة على جهازك، وترفق فيها صور أوراق كتبتها بيدك. يقرؤها مساعدك البرمجي، وتقص الأداة حروفك، وبعدها تكتب أي نص فيخرج بخط يدك مع معادلاته وجداوله ومخططاته، في ملف PDF أو صورة.
 
@@ -13,6 +18,128 @@
 *سُجّلت المقاطع هنا من الصفحة الحقيقية، بالعربية والإنكليزية، بالخطوط الجاهزة التي تأتي مع الأداة وبنصوص من عندنا. واختُصر وقت الانتظار فيها.*
 
 لا تحتاج إلى طباعة نموذج، ولا تستخدم الأداة نموذج ذكاء اصطناعي لتوليد الصور. الحروف والرموز من قلمك أنت. أما خط الكسر وعلامة الجذر والأقواس الكبيرة والأسهم وخطوط الجداول والمخططات فيرسمها البرنامج بسُمك قلمك، وكذلك الرموز التي لم تكتبها إن طلبت ذلك.
+
+## التثبيت
+
+تحتاج إلى Python 3.9 أو أحدث، وإلى هذه المكتبات:
+
+</div>
+
+```bash
+python -m pip install numpy opencv-python-headless pillow pymupdf
+```
+
+<div dir="rtl">
+
+**Claude Code**
+
+</div>
+
+```text
+/plugin marketplace add smhndz/unhand
+/plugin install unhand@unhand
+```
+
+<div dir="rtl">
+
+**Codex**
+
+</div>
+
+```bash
+codex plugin marketplace add smhndz/unhand
+codex plugin add unhand@unhand
+```
+
+<div dir="rtl">
+
+**Cursor**
+
+</div>
+
+```bash
+git clone https://github.com/smhndz/unhand "$HOME/.cursor/plugins/local/unhand"
+```
+
+<div dir="rtl">
+
+ثم أعد تحميل النافذة.
+
+**Antigravity CLI**
+
+</div>
+
+```bash
+agy plugin install https://github.com/smhndz/unhand
+```
+
+<div dir="rtl">
+
+**GitHub Copilot CLI**
+
+</div>
+
+```bash
+copilot plugin marketplace add smhndz/unhand
+copilot plugin install unhand@unhand
+```
+
+<div dir="rtl">
+
+**OpenCode 2**
+
+</div>
+
+```bash
+opencode plugin add github:smhndz/unhand
+```
+
+<div dir="rtl">
+
+**OpenCode 1**  
+في ملف `opencode.json`:
+
+</div>
+
+```json
+{ "plugin": ["unhand@git+https://github.com/smhndz/unhand.git"] }
+```
+
+<div dir="rtl">
+
+**Pi**
+
+</div>
+
+```bash
+pi install git:github.com/smhndz/unhand
+```
+
+<div dir="rtl">
+
+**Gemini CLI**
+
+</div>
+
+```bash
+gemini extensions install https://github.com/smhndz/unhand
+```
+
+<div dir="rtl">
+
+**Windsurf و Kimi Code وغيرها**
+
+</div>
+
+```bash
+npx skills add smhndz/unhand
+```
+
+<div dir="rtl">
+
+بعد التثبيت قل: *افتح unhand*. تبدأ الصفحة بالإنكليزية، فاضغط **العربية** في أعلاها، وتبقى كذلك في المرات القادمة.
+
+الاستعمال من البداية إلى النهاية جرّبته في Claude Code فقط. في Codex و Copilot CLI و Antigravity CLI و OpenCode و Pi و Gemini CLI تأكدت، على ويندوز، من أنها تُثبَّت وأن المساعد يراها. لم تُجرَّب في Cursor والبقية بعد.
 
 ## كيف تعمل
 
@@ -132,33 +259,6 @@ $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$
 
 تحفظ الأداة كل أشكال الحرف التي كتبتها، وتبدّل بينها، وتغيّر كل شكل قليلاً، فلا تخرج الكلمة المكررة متطابقة.
 
-## التثبيت
-
-تحتاج إلى Python 3.9 أو أحدث، وإلى هذه المكتبات:
-
-</div>
-
-```bash
-python -m pip install numpy opencv-python-headless pillow pymupdf
-```
-
-**Claude Code**
-
-```text
-/plugin marketplace add smhndz/unhand
-/plugin install unhand@unhand
-```
-
-**Codex**
-
-```bash
-npx skills add smhndz/unhand
-```
-
-<div dir="rtl">
-
-لم نجربها في Codex بعد. بعد التثبيت قل: *افتح unhand*. تبدأ الصفحة بالإنكليزية، فاضغط **العربية** في أعلاها، وتبقى كذلك في المرات القادمة.
-
 ## قبل أن تستخدمها
 
 - جُرّبت على خمس صور لشخص واحد، أربع أغلبها إنكليزي وواحدة صفحة عربية كاملة، وعلى صورتين أخريين في كل منهما سطر عربي قصير، وعلى صفحات اختبار مصنوعة بالحاسوب. لم تُجرّب بهذا القدر على خط شخص آخر.
@@ -186,6 +286,8 @@ npx skills add smhndz/unhand
     <td align="center" width="25%"><a href="https://github.com/smhndz/topout"><img src="https://raw.githubusercontent.com/smhndz/topout/main/assets/cover.png" alt="topout"></a><br><b>topout</b><br>تبني نظاماً كاملاً</td>
   </tr>
 </table>
+
+إذا أفادتك unhand، فالنجمة تساعد غيرك على إيجادها.
 
 ## الرخصة
 

@@ -3,11 +3,11 @@
 <p align="center"><b>Your handwriting, learned from photos. Arabic and English.</b></p>
 
 <p align="center">
-  <a href="#install"><img src="https://img.shields.io/badge/Claude_Code-plugin-d97757" alt="Claude Code plugin"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/works_in-Claude_Code_%7C_Codex_%7C_Antigravity_%7C_Copilot_%7C_OpenCode_%7C_Pi-d97757" alt="Works in Claude Code, Codex, Antigravity, Copilot, OpenCode and Pi"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2f6feb" alt="License: AGPL-3.0"></a>
 </p>
 
-<p align="center"><a href="#how-it-works">How it works</a> · <a href="#equations">Equations</a> · <a href="#tables">Tables</a> · <a href="#diagrams">Diagrams</a> · <a href="#install">Install</a> · <a href="CHANGELOG.md">What is new</a> · <a href="README.ar.md">العربية</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#equations">Equations</a> · <a href="#tables">Tables</a> · <a href="#diagrams">Diagrams</a> · <a href="CHANGELOG.md">What is new</a> · <a href="README.ar.md">العربية</a></p>
 
 Open a page on your computer and add photos of pages you wrote. Your coding agent reads them, the tool cuts out your letters, and from then on you type a text and get it back in your own hand, with its equations, tables and diagrams, as a PDF or a photo.
 
@@ -16,6 +16,80 @@ Open a page on your computer and add photos of pages you wrote. Your coding agen
 *The films here are recorded in the real page, in English and Arabic, with the ready handwritings that come with unhand and made-up texts. Waiting is cut short.*
 
 There is no template to print and no AI image model. Letters and signs come from your own pen. Fraction bars, root signs, large brackets, arrows and the lines of tables and diagrams are drawn by the program, as wide as your pen, and so are signs you never wrote if you ask for it.
+
+## Install
+
+Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page.
+
+**Claude Code**
+
+```text
+/plugin marketplace add smhndz/unhand
+/plugin install unhand@unhand
+```
+
+**Codex**
+
+```bash
+codex plugin marketplace add smhndz/unhand
+codex plugin add unhand@unhand
+```
+
+**Cursor**
+
+```bash
+git clone https://github.com/smhndz/unhand "$HOME/.cursor/plugins/local/unhand"
+```
+
+Then reload the window.
+
+**Antigravity CLI**
+
+```bash
+agy plugin install https://github.com/smhndz/unhand
+```
+
+**GitHub Copilot CLI**
+
+```bash
+copilot plugin marketplace add smhndz/unhand
+copilot plugin install unhand@unhand
+```
+
+**OpenCode 2**
+
+```bash
+opencode plugin add github:smhndz/unhand
+```
+
+**OpenCode 1**  
+In `opencode.json`:
+
+```json
+{ "plugin": ["unhand@git+https://github.com/smhndz/unhand.git"] }
+```
+
+**Pi**
+
+```bash
+pi install git:github.com/smhndz/unhand
+```
+
+**Gemini CLI**
+
+```bash
+gemini extensions install https://github.com/smhndz/unhand
+```
+
+**Windsurf, Kimi Code and others**
+
+```bash
+npx skills add smhndz/unhand
+```
+
+Then say: *open unhand*. The page starts in English. Press **العربية** at the top to change it, and it stays that way.
+
+I have only used it from start to finish in Claude Code. In Codex, Copilot CLI, Antigravity CLI, OpenCode, Pi and Gemini CLI I checked, on Windows, that it installs and that the agent is offered the skill. Cursor and the others are not tried yet.
 
 ## How it works
 
@@ -123,25 +197,6 @@ Arabic letters connect, and each one changes shape with its place in the word. u
 
 Each letter keeps all the shapes you gave it. The tool rotates between them and bends each one slightly, so a repeated word does not come out identical.
 
-## Install
-
-Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page.
-
-**Claude Code**
-
-```text
-/plugin marketplace add smhndz/unhand
-/plugin install unhand@unhand
-```
-
-**Codex and other agents** (not tested in Codex yet)
-
-```bash
-npx skills add smhndz/unhand
-```
-
-Then say: *open unhand*. The page starts in English. Press **العربية** at the top to change it, and it stays that way.
-
 ## Good to know
 
 - It has been tried on five photos by one person, four mostly English and one full page of Arabic, on two more photos with a short Arabic line, and on computer-made test pages. Nobody else's hand has been tested at that length.
@@ -169,6 +224,8 @@ Learn only your own handwriting, or one whose owner agreed. It is not for signat
     <td align="center" width="25%"><a href="https://github.com/smhndz/topout"><img src="https://raw.githubusercontent.com/smhndz/topout/main/assets/cover.png" alt="topout"></a><br><b>topout</b><br>Builds a whole system</td>
   </tr>
 </table>
+
+If unhand saved you some trouble, a star helps other people find it.
 
 ## License
 

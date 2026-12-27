@@ -1,0 +1,33 @@
+{
+  "name": "unhand",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables, equations and diagrams with it as a PDF.",
+  "type": "module",
+  "main": ".opencode/plugins/unhand.js",
+  "exports": {
+    ".": "./.opencode/plugins/unhand.js"
+  },
+  "author": "smhndz (https://github.com/smhndz)",
+  "homepage": "https://github.com/smhndz/unhand",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smhndz/unhand.git"
+  },
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "pi-package",
+    "opencode-plugin",
+    "agent-skill",
+    "handwriting",
+    "arabic",
+    "pdf",
+    "equations",
+    "diagrams"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  }
+}
