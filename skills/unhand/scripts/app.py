@@ -7,6 +7,8 @@ import json
 import os
 import re
 import secrets
+import shutil
+import sys
 import threading
 import time
 import urllib.request
@@ -18,6 +20,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import numpy as np
 from PIL import Image, ImageColor, ImageOps
 
+import drawing
 import formula
 import papers
 import pdffile
@@ -78,6 +81,8 @@ def running():
     except (OSError, ValueError, KeyError):
         return None
 
+IMAGES = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "tif", "tiff"}
+
 
 class App:
     def __init__(self):
@@ -85,7 +90,8 @@ class App:
         self.hands = {}   # name -> (time of its file, Hand)
         self.layout = None
         self.number = 0
-        self.paper, self.made, self.saving = None, None, None  # the open document, how it was laid out, who saves its words
+        self.traced = None, None  # the last picture of a diagram: its key and the picture
+        self.paper, self.made, self.saving, self.unsaved = None, None, None, False  # the open document, how it was laid out, who saves its words
         self.now, self.steps, self.born = None, collections.deque(maxlen=80), time.time()
 
     def tell(self, what, done=0, total=0):
@@ -117,10 +123,15 @@ class App:
         at = store.file.stat().st_mtime_ns
         if self.hands.get(store.name, (0,))[0] != at:
             self.tell("load")
-            self.hands[store.name] = (at, store.hand())
+            self.hands[store.name] = (at, store.hand(), store)
         hand = self.hands[store.name][1]
         hand.replace(store.stand())
         return hand
+
+    def store(self, name):
+        """A handwriting for reading only. Its file is large, so it is not read again while it stays the same."""
+        old = self.hands.get(name)
+        return old[2] if old and old[2].file.exists() and old[2].file.stat().st_mtime_ns == old[0] else Store(name)
 
     def warm(self, q):
         """Load the letters before they are needed."""
@@ -141,8 +152,8 @@ class App:
         return {}
 
     def keep(self, q):
-        """Remember the language and the paper the user chose."""
-        store_.keep({k: q[k] for k in ("lang", "sets") if k in q})
+        """Remember the language and the paper the user chose, and whether the printing tips are off."""
+        store_.keep({k: q[k] for k in ("lang", "sets", "notips") if k in q})
         return {}
 
     def state(self, _):
@@ -235,6 +246,21 @@ class App:
 
     def textfile(self, q, data):
         kind = q["file"].rsplit(".", 1)[-1].lower()
+        if not data.strip():
+            raise ValueError("empty file")
+        broken = False
+        if kind not in textfile.KINDS and data[:1024].find(b"%PDF") < 0 and not textfile.is_html(data):
+            try:
+                drawing.picture(data)
+            except ValueError:
+                broken = kind in IMAGES
+                try:  # any other file that is only text, such as code
+                    text = b"\0" not in data and bool(data.decode("utf-8-sig"))
+                except UnicodeDecodeError:
+                    text = False
+                if not broken and not text:
+                    raise ValueError("other file")
+                kind = kind if broken else "txt"
         if kind in textfile.KINDS or textfile.is_html(data):
             self.tell("file")
             return dict(text=textfile.read(data, kind))
@@ -242,6 +268,12 @@ class App:
         got = pdffile.text(data) if data[:1024].find(b"%PDF") >= 0 else None
         if got:
             return dict(text=got[0], left=got[1])
+        key = hashlib.sha256(data).hexdigest()[:32]
+        known = None if q.get("fresh") else store_.reading(key)
+        if known:
+            return dict(text=known, again=True)
+        if broken:
+            raise ValueError("not a picture")
         if not agent_here():
             raise ValueError("no agent")
         for f in store_.HOME.glob("document*.*"):
@@ -249,7 +281,7 @@ class App:
                 f.unlink(missing_ok=True)
         f = store_.HOME / f"document.{re.sub('[^a-z0-9]', '', kind)[:8]}"
         f.write_bytes(data)
-        d = dict(id=time.time_ns() // 1000, state="waiting", files=pdffile.light(data, store_.HOME) or [str(f)])
+        d = dict(id=time.time_ns() // 1000, state="waiting", key=key, files=pdffile.light(data, store_.HOME) or [str(f)])
         store_.request(d)
         return dict(waiting=True, id=d["id"])
 
@@ -320,7 +352,20 @@ class App:
         if to.dir.exists():
             raise ValueError("exists")
         s.dir.rename(to.dir)
+        store_.ready_copy(s.name).unlink(missing_ok=True)
         papers.renamed(s.name, to.name)
+        return {}
+
+    def hand_drop(self, q):
+        """Delete a handwriting with its photos, because the user asked for it on the page."""
+        s = Store(q["name"], create=True)
+        if not s.dir.is_dir():
+            raise ValueError("no handwriting")
+        away = store_.HOME / f".gone-{time.time_ns()}"
+        s.dir.rename(away)  # at once or not at all, also when a file of it is open
+        shutil.rmtree(away, ignore_errors=True)
+        store_.ready_copy(s.name).unlink(missing_ok=True)
+        self.hands.pop(s.name, None)
         return {}
 
     def sample(self, q):
@@ -344,38 +389,59 @@ class App:
         return f.read_bytes()
 
     @staticmethod
-    def word(w, picture=True):
-        return dict(id=w["id"], text=w["text"], page=w["page"], row=w["row"], table=w["table"], x=w["x"], y=w["y"],
-                    w=w["img"].shape[1], h=w["img"].shape[0], img=inline(png(w["img"])) if picture else None)
+    def word(lay, w, picture=True):
+        return dict(id=w["id"], text=w["text"], page=w["page"], row=w["row"], table=w["table"], x=w["x"], y=w["y"], base=w["base"],
+                    w=w["img"].shape[1], h=w["img"].shape[0], z=lay.zoom.get(w.get("drawing", str(w["word"])), 1), kind=w.get("kind"), spans=lay.spans(w), img=inline(png(w["img"])) if picture else None)
 
     def preview(self, q):
-        hand, i = self.hand(Store(q["name"])), q.get("doc")
-        old = self.layout if i == self.paper else None
+        hand, i = self.hand(self.store(q["name"])), q.get("doc")
+        old, typing = self.layout if i == self.paper else None, bool(q.get("typing"))
+        silent = typing and not q.get("loud")  # a long text shows its steps
         new = writer.Layout(hand, q["text"], q["paper"], q["page"], float(q["spacing"]), old=old,
-                            blanks=bool(q.get("blanks")), fresh=bool(q.get("again")), tell=self.tell)
+                            blanks=bool(q.get("blanks")), fresh=bool(q.get("again")), look=int(q.get("look", 1)),
+                            press=int(q.get("press", 2)), typing=typing, rtl=bool(q.get("rtl")), moved=q.get("moved"),
+                            drawings=lambda n: papers.drawing(i, n) if i else None, sizes=q.get("sizes"),
+                            tell=(lambda *_: None) if silent else self.tell)
+        rows = new.places(q["text"])
         words, has = [], q.get("have") == self.number  # the page keeps the pictures of words that did not change
+        moved = q.get("moved") or {}
         for n, w in enumerate(new.words.values()):
-            self.tell("pack", n, len(new.words))
+            if not silent:
+                self.tell("pack", n, len(new.words))
             k, part = w["word"], w["id"].split(".")[1]
             known = f"{new.was[k]}.{part}" if k in new.was else None
-            same = has and k in new.same and known in old.words and old.tight.get(new.was[k]) == new.tight.get(k)
+            if "drawing" in w:  # a part has the number of its drawing, which is a new one after every change
+                known = moved.get(w["drawing"], w["drawing"]) + w["id"][len(w["drawing"]):]
+                known = known if old and known in old.words else None
+            before = known if w["word"] is not None or "drawing" in w else w["id"]  # a line of a table keeps its number
+            same = has and old and (k is None or k in new.same) and before in old.words and old.words[before]["bend"] == w["bend"]
             line = new.lines[w["row"] if w["table"] is None else f"t{w['table']}"]
-            words.append(dict(self.word(w, not same), was=known, up=line[2]))
+            near = f"{new.near[k]}.{part}" if k in new.near else None
+            words.append(dict(self.word(new, w, not same), was=known, near=near, up=line[2]))
         self.number += 1
         self.layout, self.paper = new, i
         if i:
-            papers.keep(i, hand=q["name"], text=q["text"])
-            self.made = dict(laid=q["text"], blanks=bool(q.get("blanks")), kind=q["paper"], page=q["page"], spacing=float(q["spacing"]))
-            self.keep_ink()
-        return self.shown(new, words)
+            if not typing:
+                papers.keep(i, hand=q["name"], text=q["text"])
+            self.made = dict(laid=q["text"], blanks=bool(q.get("blanks")), kind=q["paper"], page=q["page"], spacing=float(q["spacing"]),
+                             look=new.look, press=new.press)
+            if typing:  # saved when the user stops for a moment
+                self.unsaved = True
+            else:
+                self.keep_ink()
+        return self.shown(new, words, rows, old.pics if has and old else {})
 
-    def shown(self, new, words):
-        return dict(number=self.number, W=new.W, H=new.H, pages=new.pages, paper=new.kind, gap=new.gap, top=new.top,
-                    bottom=new.bottom, margin=new.margin, words=words, stand=new.stand,
+    def shown(self, new, words, rows, had={}):
+        there = {p["n"] for p in had.values()}  # drawings that the page has
+        return dict(number=self.number, W=new.W, H=new.H, pages=max([new.pages] + [r["page"] + 1 for r in rows]), real=new.pages, rows=rows,
+                    per=new.per, step=new.step, size=new.size, lost=[practice.label(x) for x in new.lost], paper=new.kind, gap=new.gap, top=new.top,
+                    bottom=new.bottom, margin=new.margin, words=words, stand=new.stand, sizes=new.zoom,
+                    pics={i: dict(p, data=None if p["n"] in there else p["data"]) for i, p in new.pics.items()},
                     drawn=len(new.flat) - len(new.same), kept=len(new.same))
 
     def keep_ink(self):
         """Save the drawn words while the user goes on."""
+        self.unsaved = False
         lay, i, made, before = self.layout, self.paper, self.made, self.saving
 
         def save():
@@ -386,6 +452,21 @@ class App:
         self.saving = threading.Thread(target=save)
         self.saving.start()
 
+    @staticmethod
+    def change(c):
+        """What the page says about one word: moved right and down, color, pages further, thickness, darkness."""
+        x, y, color, far, thick, dark = (*c, *(0, 0, None, 0, 0, 0)[len(c):])
+        return (float(x), float(y), ImageColor.getrgb(color)[:3] if color else None, int(far),
+                *(min(3, max(-3, int(v or 0))) for v in (thick, dark)))
+
+    def weigh(self, q):
+        """Pictures of words in another thickness or darkness."""
+        lay, out = self.current(q), {}
+        for i, (thick, dark) in q["words"].items():
+            img, pad = writer.weigh(lay.words[i]["img"], *self.change((0, 0, None, 0, thick, dark))[4:], lay.hand.pen * lay.size)
+            out[i] = dict(img=inline(png(img)), pad=pad)
+        return out
+
     def work(self, q):
         """Save the text, and what was moved or colored on the page the user sees."""
         i, lay = q["doc"], self.layout
@@ -393,8 +474,10 @@ class App:
         if lay and i == self.paper and q.get("number") == self.number:
             new["changes"] = q["changes"]
             papers.keep(i, **new)
+            if self.unsaved:
+                self.keep_ink()
             papers.picture(i, lay, ImageColor.getrgb(q["ink"])[:3], {
-                k: (x, y, ImageColor.getrgb(c)[:3] if c else None, int(p)) for k, (x, y, c, p) in q["changes"].items()})
+                k: self.change(c) for k, c in q["changes"].items()})
         else:
             papers.keep(i, **new)
         return {}
@@ -408,16 +491,79 @@ class App:
             self.saving.join()
         hand = self.hand(Store(p["hand"]))
         old = papers.ink(q["doc"], hand)
+        papers.tidy_drawings(q["doc"], p.get("text"), old and old.laid)
         out = {k: p.get(k) for k in ("text", "hand", "ink", "sets")}
+        out["sets"] = {"look": "0", "press": "2", **(out["sets"] or {})}  # a document from before there was a choice stays as it was
         if not old:  # the text was never written on a page
             return dict(out, doc=None)
-        new = writer.Layout(hand, old.laid, old.kind, old.page, old.spacing, old=old, blanks=True, tell=self.tell)
-        self.made = {k: getattr(old, k) for k in ("laid", "blanks", "kind", "page", "spacing")}
+        new = writer.Layout(hand, old.laid, old.kind, old.page, old.spacing, old=old, blanks=True, look=old.look,
+                            press=old.press, drawings=lambda n: papers.drawing(q["doc"], n), tell=self.tell)
+        self.made = {k: getattr(old, k) for k in ("laid", "blanks", "kind", "page", "spacing", "look", "press")}
         self.number += 1
         self.layout, self.paper = new, q["doc"]
-        words = [dict(self.word(w), was=None, up=new.lines[w["row"] if w["table"] is None else f"t{w['table']}"][2])
+        rows = new.places(old.laid)
+        words = [dict(self.word(new, w), was=None, up=new.lines[w["row"] if w["table"] is None else f"t{w['table']}"][2])
                  for w in new.words.values()]
-        return dict(out, doc=self.shown(new, words), laid=old.laid, blanks=old.blanks, changes=p.get("changes") or {})
+        return dict(out, doc=self.shown(new, words, rows), laid=old.laid, blanks=old.blanks, changes=p.get("changes") or {})
+
+    # ---- drawings: see drawing.py
+
+    def drawing_put(self, q):
+        return dict(id=papers.add_drawing(q["doc"], drawing.check(q["data"])))
+
+    def drawing_show(self, q):
+        """How a drawing that is being made will look: its parts as on the page, in units of its sheet. have: pictures the page has."""
+        hand = self.hand(self.store(q["name"]))
+        W, H, _, step, size, margin = writer.measures(q["paper"], q["page"], float(q["spacing"]))
+        data, had, old = drawing.check(q["data"]), set(q.get("have", [])), hand.blanks
+        hand.blanks = True
+        try:
+            pic = drawing.show(hand, data, W - 2 * margin, size, int(q["look"]), int(q["press"]), (writer.lines_on(H, step) - .3) * step, W - 2 * margin)
+        finally:
+            hand.blanks = old
+        k, (x0, y0, *_) = pic["k"], pic["frame"]
+        return dict(k=k, size=size / k, lost=[practice.label(x) for x in hand.missing("\n".join(drawing.labels(data)))], parts=[
+            dict(id=p["id"], n=p["n"], x=round(x0 + p["x"] / k, 2), y=round(y0 + p["y"] / k, 2), w=p["img"].shape[1] / k, h=p["img"].shape[0] / k,
+                 need=p.get("need"), size=p.get("size", 0) / k,
+                 rows=[[y / k, [[round(a / k, 2), round(b / k, 2), *more] for a, b, *more in spans]] for y, spans in p.get("rows", ())],
+                 img=None if p["n"] in had else inline(png(p["img"]))) for p in pic["parts"]])
+
+    def drawing(self, q):
+        data = papers.drawing(q["doc"], q["id"])
+        if not data:
+            raise ValueError("no such drawing")
+        return data
+
+    def trace(self, q, data):
+        """A picture of a diagram as strokes of the pen. Its printed words are strokes too, until trace_words."""
+        self.tell("trace")
+        self.traced = hashlib.sha256(data).hexdigest()[:32], drawing.picture(data)
+        return dict(key=self.traced[0], data=drawing.trace(self.traced[1]))
+
+    def picture_of(self, q):
+        key, img = self.traced
+        if key != q["key"]:
+            raise ValueError("no such picture")
+        return img
+
+    def trace_words(self, q):
+        """Ask the agent which words are in the picture, so that they can be written instead of traced."""
+        img, key = self.picture_of(q), q["key"] + "-words"
+        known = store_.reading(key)
+        if known:
+            return dict(text=known)
+        if not agent_here():
+            raise ValueError("no agent")
+        f = store_.HOME / "document-1.jpg"
+        img.save(f, quality=88)
+        d = dict(id=time.time_ns() // 1000, state="waiting", key=key, files=[str(f)], want="words", size=img.size)
+        store_.request(d)
+        return dict(waiting=True, id=d["id"])
+
+    def trace_write(self, q):
+        self.tell("trace")
+        words = drawing.places(q["text"])
+        return dict(words=len(words), data=drawing.trace(self.picture_of(q), words))
 
     def paper_drop(self, q):
         papers.drop(q["doc"])
@@ -458,17 +604,24 @@ class App:
         return self.layout
 
     def again(self, q):
-        new = self.word(self.current(q).again(q["id"]))
+        lay = self.current(q)
+        new = self.word(lay, lay.again(q["id"]))
         if self.paper:
             self.keep_ink()
         return new
 
+    def pages(self, q, only=None):
+        changes = {i: self.change(c) for i, c in q["changes"].items()}
+        return self.current(q).render(ImageColor.getrgb(q["color"])[:3], changes, self.tell, only)
+
+    def picture(self, q):
+        """One page as a photo of the paper, to send instead of printing."""
+        n, buf = min(max(0, int(q["at"])), self.current(q).pages - 1), io.BytesIO()
+        writer.photo(self.pages(q, n)[0], self.layout.seed + n).save(buf, "JPEG", quality=90, dpi=(200, 200), comment=b"Made with Unhand")
+        return buf.getvalue()
+
     def pdf(self, q):
-        def rgb(c):
-            return ImageColor.getrgb(c)[:3] if c else None
-        changes = {i: (float(x), float(y), rgb(c), int(p)) for i, (x, y, c, p) in q["changes"].items()}
-        buf = io.BytesIO()
-        pages = self.current(q).render(rgb(q["color"]), changes, self.tell)
+        buf, pages = io.BytesIO(), self.pages(q)
         self.tell("save", 0, len(pages))
         writer.save(pages, buf)
         return buf.getvalue()
@@ -490,8 +643,8 @@ def serve(lang, open_page):
     html = (Path(__file__).parent / "app.html").read_text("utf-8")
     actions = {n: getattr(app, n) for n in ("alive", "keep", "state", "new", "photo", "start", "typed", "nextphoto",
                                             "questions", "answer", "finish", "practice", "textfile", "document",
-                                            "rename", "sample", "borrow", "preview", "again", "pdf", "log", "warm", "swaps", "stand", "move", "work", "paper_open",
-                                            "paper_drop", "thumb")}
+                                            "rename", "hand_drop", "sample", "borrow", "preview", "again", "pdf", "picture", "log", "warm", "swaps", "stand", "move", "weigh", "work", "paper_open",
+                                            "paper_drop", "thumb", "drawing", "drawing_put", "drawing_show", "trace", "trace_words", "trace_write")}
 
     class Page(BaseHTTPRequestHandler):
         def reply(self, code, kind, body, **more):
@@ -537,7 +690,7 @@ def serve(lang, open_page):
             try:
                 if act == "alive":
                     out = {}
-                elif act in ("photo", "textfile"):
+                elif act in ("photo", "textfile", "trace"):
                     out = work(link, data)
                 else:
                     q = link if q is not None else json.loads(data or b"{}")
@@ -553,6 +706,8 @@ def serve(lang, open_page):
                 name = re.sub(r"\s+", "-", q.get("name", "")) or "unhand"
                 return self.reply(200, "application/pdf", out,
                                   Content_Disposition=f"attachment; filename*=UTF-8''{quote(name)}.pdf")
+            if act == "picture":
+                return self.reply(200, "image/jpeg", out)
             if act in ("sample", "thumb"):
                 return self.reply(200 if out else 404, "image/png", out or b"")
             if act == "nextphoto":
@@ -565,7 +720,12 @@ def serve(lang, open_page):
         def log_message(self, *_):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, address):
+            if not isinstance(sys.exc_info()[1], ConnectionError):  # the page was closed or loaded again before its answer
+                super().handle_error(request, address)
+
+    server = Server(("127.0.0.1", 0), Page)
     server.daemon_threads = True
     url = f"http://127.0.0.1:{server.server_port}/{key}"
     store_.HOME.mkdir(parents=True, exist_ok=True)
@@ -609,12 +769,19 @@ def wait(seconds):
                 for p in job["photos"]:
                     if not p["done"]:
                         print(" ", p["file"])
-                print(f'Run read on each one with --name "{s.name}", check its sheet, then: ready --name "{s.name}"')
+                print(f'Follow photos.md of the skill. Run read on each one with --name "{s.name}", check its sheet, then: ready --name "{s.name}"')
                 return
         d = store_.request()
         if d.get("state") == "waiting":
             store_.request(dict(d, state="reading"))
             note("document")
+            if d.get("want") == "words":
+                w, h = d["size"]
+                print(f"the user is waiting for the words in this picture of a diagram, {w} x {h} pixels:", *d["files"], sep="\n  ")
+                print("Open it, then send one line for every word or label straight away: left,top,right,bottom in pixels of this picture,\n"
+                      "close around the letters, a space, and what is written there. Leave out the lines and shapes. If there are no words, send only -\n"
+                      "text - <<'END'\n120,80,260,115 Memory\n...\nEND")
+                return
             print("the user is waiting at a locked page for the text of this file:", *d["files"], sep="\n  ")
             print("Open all of it at once, then send the text straight away, with no test page and no other step before it:\n"
                   "text - <<'END'\n...\nEND\n"

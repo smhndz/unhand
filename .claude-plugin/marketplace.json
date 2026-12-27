@@ -7,7 +7,7 @@
     {
       "name": "unhand",
       "source": "./",
-      "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables and equations with it as a PDF."
+      "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables, equations and diagrams with it as a PDF."
     }
   ]
 }

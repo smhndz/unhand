@@ -1,4 +1,5 @@
 """Saved documents: the text, the drawn words and what the user moved or colored, so a page opens as it was left."""
+import functools
 import json
 import re
 import shutil
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
+import drawing as sketch
 import script as S
 import store
 import writer
@@ -47,7 +49,7 @@ def keep(i, **new):
 
 def title(text):
     """The first line with words in it."""
-    lines = [S.side_of(x)[1] for x in S.clean(text).split("\n") if not S.NEW_PAGE.fullmatch(x)]
+    lines = [S.side_of(x)[1] for x in S.clean(text).split("\n") if not S.NEW_PAGE.fullmatch(x) and not S.DRAWING.fullmatch(x)]
     return next((" ".join(re.sub(r"[|$]", " ", x).split())[:60] for x in lines if re.search(r"\w", x)), "")
 
 
@@ -69,6 +71,40 @@ def drop(i):
         shutil.rmtree(folder(i), ignore_errors=True)
 
 
+def add_drawing(i, data):
+    """Save a drawing with a document and return its number. A changed one gets a new number, so that undo finds the old one."""
+    with LOCK:
+        d = folder(i)
+        d.mkdir(parents=True, exist_ok=True)
+        n = max([int(f.stem[8:]) for f in d.glob("drawing-*.json")] + [0]) + 1
+        put(d / f"drawing-{n}.json", json.dumps(data, ensure_ascii=False).encode())
+        return n
+
+
+@functools.lru_cache(64)
+def _drawing(f, at):
+    data = json.loads(f.read_text("utf-8"))
+    return sketch.check(dict(data, s=data.get("s") or int(f.stem[8:])))
+
+
+def drawing(i, n):
+    """A saved drawing, or None."""
+    try:
+        f = folder(i) / f"drawing-{int(n)}.json"
+        return _drawing(f, f.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def tidy_drawings(i, *texts):
+    """Delete the drawings that these texts do not show."""
+    used = {int(m[1]) for x in texts for m in map(S.DRAWING.fullmatch, S.clean(x or "").split("\n")) if m}
+    with LOCK:
+        for f in folder(i).glob("drawing-*.json"):
+            if int(f.stem[8:]) not in used:
+                f.unlink(missing_ok=True)
+
+
 def renamed(old, new):
     for p in every():
         if p["hand"] == old:
@@ -80,7 +116,8 @@ def keep_ink(i, lay, made):
     drawn = [list(parts) for parts in lay.drawn]
     shapes = [[(*img.shape, int(base)) for img, base in parts] for parts in drawn]
     ink = [np.clip(img * 255 + .5, 0, 255).astype(np.uint8).ravel() for parts in drawn for img, _ in parts]
-    data = dict(made, seed=lay.seed, size=lay.size, room=lay.room, stand=lay.stand, flat=lay.flat, shapes=shapes)
+    data = dict(made, seed=lay.seed, size=lay.size, room=lay.room, stand=lay.stand, mood=lay.mood, flat=lay.flat, shapes=shapes, cuts=lay.cuts,
+                lean=list(lay.lean.items()), zoom=lay.zoom)
     with LOCK:
         if not (folder(i) / "paper.json").exists():
             return  # deleted meanwhile
@@ -104,6 +141,8 @@ def ink(i, hand):
             drawn[-1].append((flat[at:at + h * w].reshape(h, w).copy(), base))
             at += h * w
     return SimpleNamespace(hand=hand, drawn=drawn, flat=[[tuple(a) for a in w] for w in data["flat"]], words={}, tight={},
+                           look=data.get("look", 0), press=data.get("press", 2), mood=data.get("mood"), cuts=data.get("cuts"), lean=dict(data.get("lean", [])),
+                           zoom=data.get("zoom"),
                            **{k: data[k] for k in ("laid", "blanks", "kind", "page", "spacing", "seed", "size", "room", "stand")})
 
 
@@ -111,13 +150,12 @@ def picture(i, lay, color, changes):
     """A small picture of the first page for the list of documents."""
     page = writer.paper(lay.kind, lay.W, lay.H, lay.gap, lay.top, lay.bottom)[:int(lay.W * .62)]
     for k, w in list(lay.words.items()):
-        dx, dy, own, far = changes.get(k, (0, 0, None, 0))
-        x, y, img = w["x"] + int(dx), w["y"] + int(dy), w["img"]
-        if w["page"] + far or min(x, y) < 0 or x + img.shape[1] > lay.W or y + img.shape[0] > len(page):
+        x, y, img, own, on, deep = lay.worn(k, changes.get(k, ()))
+        if on or min(x, y) < 0 or x + img.shape[1] > lay.W or y + img.shape[0] > len(page):
             continue
         a = np.minimum(1, img * 1.3)[..., None]
         spot = page[y:y + img.shape[0], x:x + img.shape[1]]
-        spot[:] = spot * (1 - a) + np.array(own or color, np.float32) * a
+        spot[:] = spot * (1 - a) + np.array(own or color, np.float32) * deep * a
     small = cv2.resize(page, (640, int(640 * len(page) / lay.W)), interpolation=cv2.INTER_AREA)
     with LOCK:
         if (folder(i) / "paper.json").exists():

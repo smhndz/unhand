@@ -17,9 +17,11 @@ import app
 import picker
 import reader
 import writer
-from store import HOME, Store, forms, learn, note, request, sheet, text_of
+from store import HOME, Store, forms, learn, note, reading, ready_copy, request, sheet, text_of
 
 COLORS = {"blue": "#182a78", "black": "#1c1c20", "red": "#a81c24", "green": "#14613a"}
+LOOKS = ("tidy", "natural", "hurried")
+PRESS = ("none", "light", "medium", "strong")
 
 
 def do_read(a):
@@ -125,12 +127,19 @@ def do_write(a):
         sys.exit(f"unknown color {a.color}. Use {', '.join(COLORS)} or #rrggbb")
     store = Store(a.name)
     try:
-        pages = writer.write(store.hand(a.seed), text, a.out, a.paper, color, a.spacing, a.size, a.margin, a.align, a.page)
+        pages = writer.write(store.hand(a.seed), text, a.out, a.paper, color, a.spacing, a.size, a.margin, a.align, a.page,
+                             LOOKS.index(a.look), PRESS.index(a.press))
     except writer.MissingLetters as e:
         sys.exit(f"nothing was written. No sample of: {' '.join(e.items)}\n"
                  "Add a photo that has them, or change the text")
     if a.preview:
         pages[0].reduce(2).save(a.preview)
+    if a.photo:
+        out = Path(a.photo)
+        for n, p in enumerate(pages):
+            f = out.with_stem(f"{out.stem}-{n + 1}") if len(pages) > 1 else out
+            writer.photo(p, n + 1).save(f, quality=90)
+            print(f"wrote {f}")
     print(f"wrote {a.out} ({len(pages)} page{'s' if len(pages) > 1 else ''})")
 
 
@@ -160,6 +169,8 @@ def do_text(a):
     if not text.strip():
         sys.exit("the text is empty")
     request(dict(d, state="done", text=text))
+    if d.get("key"):
+        reading(d["key"], text)
     note("textdone")
     print("the page shows the text")
 
@@ -175,6 +186,7 @@ def do_delete(a):
     if not a.yes:
         sys.exit(f"this deletes {store.dir}. Add --yes if the user asked for it")
     shutil.rmtree(store.dir)
+    ready_copy(a.name).unlink(missing_ok=True)
     print("deleted")
 
 
@@ -225,6 +237,9 @@ def main():
     c.add_argument("--size", type=float, help="height of a small letter in mm")
     c.add_argument("--margin", type=float, help="side margins in mm")
     c.add_argument("--align", choices=["auto", "left", "right"], default="auto", help="auto: Arabic right, other left")
+    c.add_argument("--look", choices=LOOKS, default="natural", help="how far lines and words stray from a tidy page")
+    c.add_argument("--press", choices=PRESS, default="medium", help="how much darker some words and letters are, as under a harder pen")
+    c.add_argument("--photo", help="also save every page as a photo of the paper, for sending instead of printing")
     c.add_argument("--seed", type=int)
     c.add_argument("--preview", help="also save page 1 as an image")
     c = cmd("delete", do_delete, "delete a saved handwriting")

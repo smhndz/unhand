@@ -7,31 +7,37 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2f6feb" alt="License: AGPL-3.0"></a>
 </p>
 
-<p align="center"><a href="#how-it-works">How it works</a> · <a href="#equations">Equations</a> · <a href="#tables">Tables</a> · <a href="#install">Install</a> · <a href="README.ar.md">العربية</a></p>
+<p align="center"><a href="#how-it-works">How it works</a> · <a href="#equations">Equations</a> · <a href="#tables">Tables</a> · <a href="#diagrams">Diagrams</a> · <a href="#install">Install</a> · <a href="CHANGELOG.md">What is new</a> · <a href="README.ar.md">العربية</a></p>
 
-Open a page on your computer and add photos of pages you wrote. Your coding agent reads them, the tool cuts out your letters, and from then on you type a text and get it back in your own hand as a PDF.
+Open a page on your computer and add photos of pages you wrote. Your coding agent reads them, the tool cuts out your letters, and from then on you type a text and get it back in your own hand, with its equations, tables and diagrams, as a PDF or a photo.
 
-![Typing a short report, turning it into handwriting, centering the title and coloring a word](assets/demo.gif)
+![A short story is typed and appears in handwriting beside it. The title is centered and enlarged, one word gets a thicker pen and another turns red](assets/demo.gif)
 
-![A quadratic equation solved in Arabic, with a table](assets/equation-ar.png)
+*The films here are recorded in the real page, in English and Arabic, with the ready handwritings that come with unhand and made-up texts. Waiting is cut short.*
 
-*Both are written with the ready handwritings that come with unhand.*
-
-There is no template to print and no AI image model. Letters and signs come from your own pen. Fraction bars, root signs, large brackets and arrows are drawn by the program, as wide as your pen, and so are signs you never wrote if you ask for it.
+There is no template to print and no AI image model. Letters and signs come from your own pen. Fraction bars, root signs, large brackets, arrows and the lines of tables and diagrams are drawn by the program, as wide as your pen, and so are signs you never wrote if you ask for it.
 
 ## How it works
 
-1. **Add photos.** The first time, the page asks for photos and a name. To look around first, try one of the two ready handwritings, Arabic or English. You can save several handwritings, yours or a friend's who agreed.
+1. **Add photos.** The first time, the page asks for photos and a name. It tells you at once if a photo cannot be opened or is too small. To look around first, try one of the three ready handwritings, two Arabic and one English. You can save several handwritings, yours or a friend's who agreed, and delete them again.
 2. **Answer.** Letters you wrote many times are settled without questions. The page asks only about the rare and unclear ones.
 3. **Fill the gaps.** It shows which letters, digits and signs your photos do not have, with a few lines to copy by hand. Take a photo of them and they join your handwriting.
-4. **Write.** Type a text or attach a file, and choose the page size, paper, writing size and ink color. If the text has a sign you never wrote, choose what goes there: a similar sign, a simple drawing, an empty space, or your own, written by hand and photographed. In the preview, click a word or drag around several, then use the buttons above the page to color, center or move them. A line can also go down, go up or start a new page, and everything below it moves along.
-5. **Save** the PDF. Every document is also kept by itself while you work: the text, the letter shapes, and the words you moved or colored. Next time you find it under your handwritings and go on where you stopped.
+4. **Write.** Type in the text field, attach a file, or write on the page itself. The page follows while you type. If the text has a sign you never wrote, choose what goes there: a similar sign, a simple drawing, an empty space, or your own, written by hand and photographed.
+5. **Save** a PDF to print, or photos of the pages to send.
 
-![The page: handwriting, text and paper on one side, the written page on the other](assets/page-en.png)
+Every document is kept by itself while you work: the text, the letter shapes, and what you changed in single words. Next time you find it under **Saved work** and go on where you stopped. **Help** at the top explains the page in a few lines.
 
-A line at the bottom of the page says what is running and why it takes time. On the author's laptop, a report of 650 words takes about 6 seconds the first time. After that only changed words are written again, in about a second.
+A line at the bottom of the page says what is running and why it takes time. On the author's laptop, a report of 650 words takes about 6 seconds the first time. After that only changed words are written again, in about a second or less.
 
 Arabic and English can share a line, and numbers and punctuation stay where they belong.
+
+## Write on the page
+
+![Arabic: two lines are typed on an empty part of the page, a word is added to an older line, the title is centered and enlarged, and one word turns green](assets/write.gif)
+
+- **Anywhere:** click on a line, inside a word or on an empty spot, and type. Enter goes down a line, more spaces make a wider gap, and Ctrl+Z takes a step back.
+- **A word:** click it, or drag around several. Small buttons appear beside it: color, smaller or larger, thinner or thicker, lighter or darker. Drag the word to move it, or drag the orange dot at its corner to resize it. What no longer fits on its line moves to the next one.
+- **The bar at the top** shows only while something is chosen. It names what you chose, and it centers or moves it, sends its line down, up or to a new page with everything below it, chooses the whole line or table, writes the word in another shape, or deletes it.
 
 ## Equations
 
@@ -41,13 +47,17 @@ Write them as LaTeX between `$` signs, or use the buttons in the page:
 $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$
 ```
 
+![English: a quadratic equation is typed as LaTeX and each line appears in handwriting](assets/equation.gif)
+
 Fractions, powers, roots, sums, integrals, limits, matrices and Greek letters work, and so do plain x² and √9. An equation with Arabic letters runs from right to left. Equations in a Word file are read too, but not old equation objects.
 
 ![Five solved examples: an integral, a system, a limit, a matrix product and a sum](assets/examples-en.png)
 
+![A quadratic equation solved in Arabic, from right to left, with a table](assets/equation-ar.png)
+
 ## Tables
 
-Press **Table** in the page and fill in the cells, or type the rows yourself:
+Double-click an empty line of the page and choose **Table**, or press **Table** beside the text, and fill in the cells. You can also type the rows yourself:
 
 ```text
 | No. | Voltage | Current |
@@ -55,21 +65,57 @@ Press **Table** in the page and fill in the cells, or type the rows yourself:
 | 1 | 2 V | 4 mA |
 ```
 
+![Arabic: a double-click on an empty line opens a menu, a table is filled in and put on the page, then centered, and one number turns red](assets/table.gif)
+
 ![A table of measurements for Ohm's law](assets/table-en.png)
 
 Cells can hold equations. Long cells wrap, a table that fits on one page is kept in one piece, a longer one goes on on the next page, and a mostly Arabic table starts on the right. Tables in Word and HTML files are read too. Merged cells are not supported.
 
+## Diagrams
+
+A double-click on an empty line of the page also offers a diagram, drawn by you or taken from a picture. The same buttons stand beside the text.
+
+### Draw one
+
+![English: a yes or no diagram is filled in by typing, put on the page, one box is dragged and its arrow follows, one text turns red, and the whole diagram is made smaller](assets/diagram.gif)
+
+Choose a ready form (steps, a yes or no question, a tree, a cycle) and type in its shapes, or draw freely. Enter goes to the next shape, and the + beside a shape adds another, joined by an arrow. You see your own handwriting while you type.
+
+### Take one from a picture
+
+![Arabic: a printed diagram becomes pen strokes, its words are written in handwriting, one box is moved, and the whole diagram is made smaller](assets/picture.gif)
+
+The program turns the lines of the picture into strokes of your pen. This happens on your computer, without the agent. Printed words are traced like the rest; one button lets the agent read them, and then they are written in your handwriting.
+
+The picture must be a line drawing, dark on light paper or light on a dark screen: photographs and shaded pictures do not work, and filled shapes become an outline with hatching.
+
+### Change it on the page
+
+- **A part:** click any shape, arrow or word, then drag it, resize it, or change its words, color and pen. Arrows follow a shape that you move.
+- **All of it:** click an empty place inside the diagram, or press **Whole diagram**. Then drag it to another place, or drag the orange dot to make it smaller or larger.
+- **Edit the diagram** opens it again to add or remove shapes.
+
+## Paper, pen and photo
+
+![English: a letter changes between tidy, natural and hurried, between strong and weak pressure and between white, grid and lined paper, and is saved as a photo with paper and shadow](assets/paper.gif)
+
+- **Style:** tidy, natural or hurried. In the last two, lines lean and bend a little and words differ in size.
+- **Pressure:** some words and letters come out darker, as when you press the pen. Choose how much, or none.
+- **Paper:** lined, white or grid, in A3, A4, A5 or Letter, with three writing sizes and any ink color.
+- **PDF or photo:** the PDF is for printing. The photo shows the sheet with paper and shadow, for sending. After saving, a window gives tips for the printed sheet; you can turn it off.
+
 ## From Word and web pages
 
-Attach a Word or HTML file and its centered lines, lists and page breaks stay. They show up in the text as short notes, which you can also type yourself:
+Attach a file, and its text goes under what you already wrote. Centered lines, lists and page breaks of a Word or HTML file stay. They show up in the text as short notes, which you can also type yourself:
 
 ```text
 [center] Lab report
 [right] 12 May
+[at 40] starts 40% of the way from left to right
 --- new page ---
 ```
 
-Fonts, bold text and pictures are left out.
+Fonts, bold text and pictures are left out. A diagram can be added from a picture of it.
 
 ## Why Arabic is different here
 
@@ -104,9 +150,10 @@ Then say: *open unhand*. The page starts in English. Press **العربية** at
 - Neat writing with space between the lines works best. Joined-up English and tightly stacked Arabic need more corrections from you.
 - Math and Greek signs have been tried only with computer-made sign pages, not yet with signs a person wrote.
 - A typed PDF, Word, HTML or text file is read on your computer, usually in about a second. The agent has to be running for photos, scans, and PDF files with equations or columns, which take longer. The text field stays locked until the text is there.
-- The ready handwritings were made from one page each, so some letters have a single shape. The Arabic one has no آ, and the page offers ا in its place.
+- The ready handwritings were made from one page each, so some letters have a single shape.
 - Arabic vowel marks and tanween are left out.
-- Your handwriting and documents stay in `~/.unhand` on your computer. The agent does see the photos you send it.
+- A very long word without spaces, such as a web address, is squeezed into one line.
+- Your handwriting and documents stay in `~/.unhand` on your computer. The agent does see the photos you send it, and pictures or scans you attach as text. It reads each file once; its text is saved for the next time.
 
 ## Use it for your own hand
 

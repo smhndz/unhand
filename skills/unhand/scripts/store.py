@@ -1,8 +1,10 @@
 """Saved handwritings: a folder for each one, with its letter pieces."""
+import functools
 import hashlib
 import io
 import json
 import os
+import pickle
 import re
 import shutil
 import threading
@@ -95,6 +97,18 @@ def refresh():
                 (HOME / ".replaced").mkdir(exist_ok=True)
                 old.rename(HOME / ".replaced" / f"{name}-{int(time.time())}")
                 borrow(name)
+
+
+def reading(key, text=None):
+    """The text of a file that was read before, or None. Reading a picture takes time and tokens, so it is done once."""
+    d = HOME / ".read"
+    f = d / f"{key}.txt"
+    if text is None:
+        return f.read_text("utf-8") if f.exists() else None
+    d.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, "utf-8")
+    for old in sorted(d.glob("*.txt"), key=lambda f: f.stat().st_mtime)[:-60]:
+        old.unlink(missing_ok=True)
 
 
 def request(new=None):
@@ -246,6 +260,23 @@ class Store:
         return [i for i, p in self.data["pieces"].items() if p["status"] == "ok"]
 
     def hand(self, seed=None):
+        """The letters, ready to write with. Working them out takes seconds, so a finished copy is kept for the next start."""
+        f, key = ready_copy(self.name), (str(self.file), self.file.stat().st_mtime_ns, version())
+        try:
+            with open(f, "rb") as file:
+                if pickle.load(file) == key:
+                    hand = pickle.load(file)
+                    hand.start(seed)
+                    hand.replace(self.stand())
+                    return hand
+        except Exception:  # none yet, or a broken one: it is only a copy
+            pass
+        hand = self.build(seed)
+        # Threads end before the program does, so the copy is complete. It does not touch what the writer changes.
+        threading.Thread(target=keep_copy, args=(f, key, pickle.dumps(hand, 5))).start()
+        return hand
+
+    def build(self, seed=None):
         self.unpack(self.used())
         ok = [self.load(i) for i in self.used()]
         self.pack = {}
@@ -255,6 +286,30 @@ class Store:
         hand = writer.Hand(ok, spacing, seed)
         hand.replace(self.stand())
         return hand
+
+
+def ready_copy(name):
+    """Not in the folder of the handwriting, which people may share: opening a copy like this from others is not safe."""
+    return HOME / ".ready" / f"{name}.bin"
+
+
+@functools.lru_cache(1)
+def version():
+    here = Path(__file__).parent
+    return hashlib.sha256(b"".join((here / f"{n}.py").read_bytes() for n in ("reader", "script", "store", "writer"))
+                          + f"{np.__version__} {cv2.__version__}".encode()).hexdigest()
+
+
+def keep_copy(f, key, data):
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(f".{os.getpid()}")
+        with open(tmp, "wb") as file:
+            pickle.dump(key, file)
+            file.write(data)
+        swap(tmp, f)
+    except OSError:
+        pass
 
 
 def text_of(p):

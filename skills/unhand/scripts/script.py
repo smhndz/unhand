@@ -1,4 +1,5 @@
 """What the tool knows about letters: joining, dots, widths and writing direction."""
+import functools
 import re
 import unicodedata
 
@@ -154,12 +155,14 @@ def hold(line):
     return " ".join(FORMULA.sub(one, line).split()), found
 
 
+@functools.lru_cache(4096)
 def goes_left(line):
     """Whether a line with formulas starts on the right."""
     text, found = hold(line)
     return is_rtl(text) if any(c.isalpha() for c in text) or not found else is_rtl(found[0].replace("\\", " "))
 
 
+@functools.lru_cache(4096)  # a key pressed in a long text asks for all its lines again
 def split_words(line, formulas=False):
     """Returns (words, gaps). A word is a list of (level, is_arabic, text); a gap is the level of the space after it.
     With formulas, the second value of a formula is "formula"."""
@@ -181,12 +184,19 @@ def split_words(line, formulas=False):
     return words, gaps
 
 
-def visual(words, gaps, start=0):
-    """The parts of some words as they sit on the paper, left to right: (word number, part number), None for a space."""
+@functools.lru_cache(4096)
+def spaces(line):
+    """How many spaces stand before each word of split_words(line, True)."""
+    return [len(x) for x in re.findall(r"(\s*)\S+", FORMULA.sub(HOLDERS[0], line))]
+
+
+def visual(words, gaps, start=0, which=False):
+    """The parts of some words as they sit on the paper, left to right: (word number, part number), None for a space.
+    which: a space is the number of the word it stands before, as in the text."""
     row = []
     for n, w in enumerate(words):
         if n:
-            row.append((gaps[start + n - 1], None))
+            row.append((gaps[start + n - 1], start + n if which else None))
         row += [(lv, (start + n, k)) for k, (lv, _, _) in enumerate(w)]
     for lv in range(max((lv for lv, _ in row), default=0), 0, -1):
         i = 0
@@ -202,6 +212,7 @@ def visual(words, gaps, start=0):
 HELD = re.compile(r"\$\$.+?\$\$|\$[^$\n]+\$|\\\(.+?\\\)|\\\[.+?\\\]")
 
 
+@functools.lru_cache(4096)
 def cells(line):
     """The cells of a table row such as | a | $|x|$ |. A | inside a formula or after a backslash does not split."""
     found = []
@@ -218,15 +229,22 @@ def cells(line):
 NEW_PAGE = re.compile(r"\s*-{3,}\s*(new page|صفحة جديدة)\s*-{3,}\s*", re.I)
 
 
+# a line that holds the place of a drawing; what is on it is saved with the document
+DRAWING = re.compile(r"\s*\[(?:drawing|رسم) ?(\d{1,6})\]\s*", re.I)
+
+
 # where a line stands on the page: [center] some words
 SIDES = {"center": "middle", "right": "right", "left": "left", "وسط": "middle", "يمين": "right", "يسار": "left"}
-SIDE = re.compile(r"[\s\u200e\u200f\u2066-\u2069]*\[(%s)\][ \t]*" % "|".join(SIDES), re.I)
+# [at 40] some words: they start at 40% of the way from the left margin to the right one
+SIDE = re.compile(r"[\s\u200e\u200f\u2066-\u2069]*\[(%s|(?:at|عند) ?\d{1,3})\][ \t]*" % "|".join(SIDES), re.I)
 
 
 def side_of(line):
-    """(the side asked for or None, the line without that note)"""
+    """(the side asked for, a number for [at 40], or None; the line without that note)"""
     m = SIDE.match(line)
-    return (SIDES[m[1].lower()], line[m.end():]) if m else (None, line)
+    if not m:
+        return None, line
+    return SIDES.get(m[1].lower()) or min(100, int(re.search(r"\d+", m[1])[0])), line[m.end():]
 
 
 def on_side(line, side):
@@ -260,6 +278,93 @@ def blocks(text, at=None):
     return out
 
 
+def origin(raw):
+    """The clean text, and where each of its signs stands in the raw one. One number more tells where the text ends."""
+    out, at, start = [], [], 0
+    for line in raw.split("\n"):
+        text, places = _origin(line + "\n")
+        out.append(text)
+        at += [start + i for i in places]
+        start += len(line) + 1
+    return "".join(out)[:-1], at[:-1] + [len(raw)]
+
+
+@functools.lru_cache(4096)
+def _origin(line):
+    out, at, i = [], [], 0
+    while i < len(line):
+        j = i + 1
+        while j < len(line) and unicodedata.combining(line[j]):
+            j += 1
+        for c in clean(line[i:j]):
+            out.append(c)
+            at.append(i)
+        i = j
+    return "".join(out), at
+
+
+def units(line, start=0):
+    """The signs of a line with the place of each: [(sign, start, end)]."""
+    return [(c, start + i, start + i + 1) for i, c in enumerate(line)]
+
+
+def spans(signs):
+    """The words of split_words(line, True), each as the places of its signs. A formula counts as one sign."""
+    line, one, last = "".join(c for c, _, _ in signs), [], 0
+    for m in FORMULA.finditer(line):
+        one += signs[last:m.start()] + [("$", signs[m.start()][1], signs[m.end() - 1][2])]
+        last = m.end()
+    words = [[]]
+    for c, a, b in one + signs[last:]:
+        if not c.isspace():
+            words[-1].append((a, b))
+        elif words[-1]:
+            words.append([])
+    return words if words[-1] else words[:-1]
+
+
+@functools.lru_cache(4096)
+def stands(line, cell=None):
+    """(first place for the pen, last one, places of the signs of every word) of a line without its note, or of a cell."""
+    if cell is None:
+        k = len(line) - len(side_of(line)[1])
+        return k, len(line), spans(units(line[k:], k))
+    every = cell_spots(line)
+    if cell >= len(every):
+        return None, None, []
+    a, z, signs = every[cell]
+    return a, z, spans(signs)
+
+
+@functools.lru_cache(1024)
+def cell_spots(line, start=0):
+    """Where the cells of a table row stand: [(first place for the pen, last one, signs of the cell)]."""
+    held, out, cell, i = [m.span() for m in HELD.finditer(line)], [], None, 0
+    while i < len(line):
+        k = next((b for a, b in held if a == i), None)
+        if k:
+            if cell:
+                cell[1] += units(line[i:k], start + i)
+            i = k
+            continue
+        m = re.compile(r"<br ?/?>|\\\||.", re.S).match(line, i)
+        if m[0] == "|":
+            if cell:
+                a, b, signs = cell[0], i, cell[1]
+                while signs and signs[0][0].isspace():
+                    signs = signs[1:]
+                while signs and signs[-1][0].isspace():
+                    signs = signs[:-1]
+                first = signs[0][1] - start if signs else a + (b - a > 1)
+                full = signs[-1][2] - start if signs else first
+                out.append((start + first, start + max(full, b - (line[b - 1].isspace() and b > a)), signs))
+            cell = [i + 1, []]
+        elif cell:
+            cell[1].append((" " if m[0][0] == "<" and len(m[0]) > 1 else m[0][-1], start + i, start + m.end()))
+        i = m.end()
+    return out
+
+
 def move(text, line, word, how, mark="--- new page ---"):
     """Change where a line of the written page stands: "down" one line, "up" one line, or on a new "page".
     It starts with this word of this line of the text. What is below moves along."""
@@ -284,7 +389,7 @@ def move(text, line, word, how, mark="--- new page ---"):
 def loose(text):
     """Every line and every table cell."""
     return [x for b in blocks(text) for x in ([side_of(b)[1]] if isinstance(b, str) else [c for r in b for c in r])
-            if not NEW_PAGE.fullmatch(x)]
+            if not NEW_PAGE.fullmatch(x) and not DRAWING.fullmatch(x)]
 
 
 def singles(line):
