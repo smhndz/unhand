@@ -2,7 +2,14 @@
 
 [العربية](#العربية)
 
+## After 0.4.0
+
+- One command installs what is missing and opens the page, on Windows, macOS and Linux. Tried on Windows only.
+- The README shows the new parts in films and explains them step by step.
+
 ## 0.4.0 (30 December 2026)
+
+![English: a word is crossed out and corrected, a wrong word is crossed out before another one, and the answer gets a frame drawn by hand](assets/correct.gif)
 
 **Correct like on paper**
 
@@ -104,7 +111,14 @@ To update in Claude Code, open `/plugin`, go to **Installed**, choose unhand and
 
 # العربية
 
+## بعد 0.4.0
+
+- أمر واحد يثبّت ما ينقص الجهاز ويفتح الصفحة، على ويندوز وماك ولينكس. جُرّب على ويندوز فقط.
+- يعرض ملف README الإضافات الجديدة بمقاطع متحركة ويشرحها خطوة بخطوة.
+
 ## النسخة 0.4.0 (30 كانون الأول 2026)
+
+![تُشطب كلمة ويُكتب تصحيحها، ثم تُشطب كلمة خاطئة قبل كلمة أخرى، ويُرسم إطار باليد حول الجواب](assets/correct.gif)
 
 **التصحيح مثل الورق**
 

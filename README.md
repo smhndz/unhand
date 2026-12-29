@@ -17,6 +17,8 @@ Open a page on your computer and add photos of pages you wrote. Your coding agen
 
 There is no template to print and no AI image model. Letters and signs come from your own pen. Fraction bars, root signs, large brackets, arrows and the lines of tables and diagrams are drawn by the program, as wide as your pen, and so are signs you never wrote if you ask for it.
 
+**New since 0.4:** [one command to install and open it](#one-command), [which photos to take](#how-it-works), [corrections like on paper](#correct-like-on-paper), [merged cells](#merge-cells), [your own paper](#your-own-paper), [fixing letters](#fix-a-letter-or-take-your-handwriting-with-you) and [reading photos without an agent](#without-an-agent).
+
 ## Install
 
 ### One command
@@ -123,6 +125,8 @@ I have only used it from start to finish in Claude Code. In Codex, Copilot CLI, 
 
    The tool learns each letter from your photos, so it cannot write text from equations alone. The page shows lines to copy that have nearly every letter, and says so if your photos have too few.
 
+   ![Arabic: the page shows which photos fit, two photos of handwriting are added, the box that says whose handwriting it is gets ticked, and the reading starts](assets/photos.gif)
+
    The first time, the page asks for photos and a name. It tells you at once if a photo cannot be opened or is too small. To look around first, try one of the three ready handwritings, two Arabic and one English. You can save several handwritings, yours or a friend's who agreed, and delete them again.
 2. **Answer.** Letters you wrote many times are settled without questions. The page asks only about the rare and unclear ones.
 3. **Fill the gaps.** It shows which letters, digits and signs your photos do not have, with a few lines to copy by hand. Take a photo of them and they join your handwriting.
@@ -142,8 +146,18 @@ Arabic and English can share a line, and numbers and punctuation stay where they
 - **Anywhere:** click on a line, inside a word or on an empty spot, and type. Enter goes down a line, more spaces make a wider gap, and Ctrl+Z takes a step back.
 - **A word:** click it, or drag around several. Small buttons appear beside it: color, smaller or larger, thinner or thicker, lighter or darker. Drag the word to move it, or drag the orange dot at its corner to resize it. What no longer fits on its line moves to the next one.
 - **The bar at the top** shows only while something is chosen. It names what you chose, and it centers or moves it, sends its line down, up or to a new page with everything below it, chooses the whole line or table, writes the word in another shape, or deletes it.
-- **Cross out:** press it on a word and type the correction. Leave the correction empty and a wrong word is crossed out, taken from the text nearby, with your word after it. There are twelve kinds of strikes, and no two look the same. In the text field it is `~~wrong~~ right`.
-- **Box answer** draws a frame by hand around the line. In the text field it is `[box]` at its start.
+
+### Correct like on paper
+
+![English: the word largest is crossed out and smallest is written after it, then a wrong word is crossed out before food, and the answer gets a frame drawn by hand](assets/correct.gif)
+
+1. Click the word, then press **Cross out** in the bar at the top.
+2. Type the correction and confirm. The wrong word stays on the page, crossed out, with the right one after it.
+3. Or leave the correction empty: a wrong word, taken from the text nearby, is crossed out and your word follows it.
+
+There are twelve kinds of strikes, and no two look the same. In the text field it is `~~wrong~~ right`. To undo it, choose the word again and press **Un-cross**.
+
+**Box answer** draws a frame by hand around the line. In the text field it is `[box]` at its start.
 
 ## Equations
 
@@ -177,7 +191,13 @@ Double-click an empty line of the page and choose **Table**, or press **Table** 
 
 ![A table of measurements for Ohm's law](assets/table-en.png)
 
-Cells can hold equations. Long cells wrap, a table that fits on one page is kept in one piece, a longer one goes on on the next page, and a mostly Arabic table starts on the right. Tables in Word and HTML files are read too, with their merged cells. To merge cells yourself, use the buttons in the table window, or type `[<]` in a cell that belongs to the one before it and `[^]` in one that belongs to the one above.
+Cells can hold equations. Long cells wrap, a table that fits on one page is kept in one piece, a longer one goes on on the next page, and a mostly Arabic table starts on the right. Tables in Word and HTML files are read too, with their merged cells.
+
+### Merge cells
+
+![Arabic: a small timetable is filled in, the cell of one lesson is merged with the next one, and the table is put on the page](assets/merge.gif)
+
+Click a cell in the table window and press **Merge with the next cell** or **Merge with the cell below**. **Unmerge** takes it back. In the text field, type `[<]` in a cell that belongs to the one before it, and `[^]` in one that belongs to the one above.
 
 ## Diagrams
 
@@ -210,11 +230,18 @@ The picture must be a line drawing, dark on light paper or light on a dark scree
 - **Style:** tidy, natural or hurried. In the last two, lines lean and bend a little and words differ in size.
 - **Pressure:** some words and letters come out darker, as when you press the pen. Choose how much, or none.
 - **Paper:** lined, white or grid, in A3, A4, A5 or Letter, with three writing sizes and any ink color.
-- **Your own paper:** add a picture or a PDF of an empty sheet, set its margins and lines, and write on it.
 - **Number of pages:** choose how many pages the text should fill. Size, line spacing and margins change a little, only as far as the text stays readable, and the letters stay the same.
 - **Colors by themselves:** titles, questions and equations each in a color of their own, if you turn it on.
 - **A hand that gets tired:** the writing grows looser and lighter towards the end, if you turn it on.
 - **PDF or photo:** the PDF is for printing. The photo shows the sheet with paper and shadow, for sending. A smaller PDF is one choice away, beside the button. After saving, a window gives tips for the printed sheet; you can turn it off.
+
+### Your own paper
+
+![Arabic: a picture of a lab sheet is added, its margins and lines are set, the text moves onto its lines, and the title turns red](assets/own-paper.gif)
+
+1. Press **Add your paper** under the kinds of paper, and choose a picture or a PDF of an empty sheet.
+2. Choose its size, then set the margins, the first line and the space between the lines, as numbers or by dragging the guides on the picture.
+3. Press **Save template**. The text moves onto the lines of your sheet, and the sheet stays in the list for the next document.
 
 ## From Word and web pages
 
@@ -233,7 +260,9 @@ Fonts, bold text and pictures are left out. A diagram can be added from a pictur
 
 ## Fix a letter, or take your handwriting with you
 
-- **Fix letters**, under your handwriting, shows every shape the tool has of a letter. Leave out one that looks wrong, bring it back, or move the cut between two joined letters.
+![English: the word quick is chosen, the window shows every shape of its letters, and one shape of u is left out](assets/letters.gif)
+
+- **Fix letters**, under your handwriting or in the bar when a word is chosen, shows every shape the tool has of a letter. Leave out one that looks wrong, bring it back, or move the cut between two joined letters.
 - **Export** on the first screen saves a handwriting as one `.unhand` file. The photos are not in it, only the cut letters. Open it on another computer with **Import handwriting**. Whoever has the file can write with that hand, so keep it to yourself.
 
 ## Without an agent
@@ -241,6 +270,19 @@ Fonts, bold text and pictures are left out. A diagram can be added from a pictur
 Reading photos of handwriting needs someone who can see them. That is your coding agent, or a service you choose with the settings button at the top: Google Gemini, OpenAI, Anthropic Claude, or Ollama on your own computer. For the first three you enter a key of your own, and their prices apply.
 
 **Your photos then leave your computer:** they go to the service you chose, under its terms. With Ollama on this computer they stay here. The setting starts on **Automatic**: the agent if one is connected, otherwise the service if you saved a key. Choose **Agent only** to never send anything to a service. Keys are kept as plain text in `~/.unhand/.secrets.json`. This part has been tried only with made-up answers, not yet with a real key.
+
+![English: the settings open, Google Gemini is chosen, a key is entered and saved](assets/provider.gif)
+
+*The key in this film is made up.*
+
+1. Get a key from the service, for example from [Google AI Studio](https://aistudio.google.com/apikey) for Gemini.
+2. Press the button with the sliders at the top of the page, beside **Help**.
+3. Choose the provider, paste the key, and press **Test connection**, then **Save**. If the test says the model is not found, type the name of a newer one under **Model**.
+4. Add your photos as usual. The service reads them.
+
+For Ollama there is no key: it must run on your computer with a model that can see pictures, such as `qwen2.5vl:7b`.
+
+You can also do without any service: open **Type what the photo says yourself** on the reading screen and type the text line by line.
 
 ## Why Arabic is different here
 
