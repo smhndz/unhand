@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unhand"
+version = "0.4.0"
+description = "Learns your handwriting from photos, Arabic or English, and writes new text, tables, equations and diagrams with it as a PDF."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "AGPL-3.0-only"}
+authors = [{name = "smhndz"}]
+dependencies = [
+    "numpy",
+    "opencv-python-headless",
+    "pillow",
+]
+
+[project.optional-dependencies]
+pdf = ["pymupdf"]
+
+[project.scripts]
+unhand = "unhand.cli:main"
+
+[tool.setuptools]
+packages = ["unhand"]
+package-dir = {"unhand" = "skills/unhand"}
+include-package-data = true
+
+[tool.setuptools.package-data]
+unhand = [
+    "scripts/*.py",
+    "scripts/*.html",
+    "scripts/static/**/*",
+    "hands/*",
+    "hands/**/*",
+]

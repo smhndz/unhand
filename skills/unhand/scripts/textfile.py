@@ -1,5 +1,7 @@
 """Text from a .txt, .md, web page or Word file. Word equations become LaTeX between $ signs. Centered lines, lists and
 page breaks are kept, as [center], numbers and "--- new page ---"."""
+from __future__ import annotations
+
 import html
 import io
 import re
@@ -183,8 +185,31 @@ def docx(data):
                 for box in k.iter(W + "txbxContent"):  # text boxes
                     lines += read_all(box)
             elif k.tag == W + "tbl":
-                rows = [row(" ".join(S.side_of(x)[1] for x in read_all(c)).replace("\f", " ") for c in r.iter(W + "tc")) for r in k.findall(W + "tr")]
-                lines += [""] + rows[:1] + (["|" + "---|" * rows[0].count(" | ") + "---|"] if rows else []) + rows[1:] + [""]
+                grid_rows: list[list[str]] = []
+                for r in k.findall(W + "tr"):
+                    cells_out: list[str] = []
+                    for c in r.findall(W + "tc"):
+                        tc_pr = c.find(W + "tcPr")
+                        gspan_el = None if tc_pr is None else tc_pr.find(W + "gridSpan")
+                        gspan = max(1, int(gspan_el.get(W + "val", "1"))) if gspan_el is not None else 1
+                        vmerge_el = None if tc_pr is None else tc_pr.find(W + "vMerge")
+                        is_vcont = vmerge_el is not None and vmerge_el.get(W + "val", "") != "restart"
+                        if is_vcont:
+                            cells_out.append(S.UP)
+                        else:
+                            txt = " ".join(S.side_of(x)[1] for x in read_all(c)).replace("\f", " ").strip()
+                            if txt in (S.LEFT, S.UP):
+                                txt = "\\" + txt
+                            cells_out.append(txt)
+                        if gspan > 1:
+                            cells_out.extend([S.LEFT] * (gspan - 1))
+                    if cells_out:
+                        grid_rows.append(cells_out)
+                ncols = max((len(r) for r in grid_rows), default=0)
+                if grid_rows and ncols:
+                    padded = [r + [""] * (ncols - len(r)) for r in grid_rows]
+                    rows = [row(r) for r in padded]
+                    lines += [""] + rows[:1] + ["|" + "---|" * ncols] + rows[1:] + [""]
             elif k.tag not in (W + "pPr", W + "rPr", W + "del", W + "sectPr"):
                 lines += read_all(k)
         return lines
@@ -204,12 +229,51 @@ def is_html(data):
 
 def table(m):
     """A web page's table as | a | b | rows. A table of one row or one column is only there for the layout."""
-    rows = [re.findall(r"(?i)<t[dh]\b[^>]*>(.*?)(?=<t[dh]\b|</t[dh]\s*>|$)", r) for r in re.findall(r"(?i)<tr\b[^>]*>(.*?)(?=<tr\b|</tr\s*>|</table)", m.group())]
-    rows = [[re.sub(r"<[^>]+>", " ", c) for c in r] for r in rows if r]
-    if len(rows) < 2 or max(map(len, rows)) < 2:
+    tr_list = re.findall(r"(?i)<tr\b[^>]*>(.*?)(?=<tr\b|</tr\s*>|</table)", m.group())
+    raw_rows = [re.findall(r"(?i)<t[dh]\b([^>]*)>(.*?)(?=<t[dh]\b|</t[dh]\s*>|$)", r) for r in tr_list]
+    raw_rows = [r for r in raw_rows if r]
+    if not raw_rows:
         return m.group()
-    rows = [row(r) for r in rows]
-    return "<br>" + "<br>".join(rows[:1] + ["|" + "---|" * (rows[0].count(" | ") + 1)] + rows[1:]) + "<br>"
+    pending: dict[tuple[int, int], str] = {}
+    grid_rows: list[list[str]] = []
+    for r_idx, r_cells in enumerate(raw_rows):
+        grid_row: list[str] = []
+        c_idx = 0
+        for attrs, inner in r_cells:
+            while (r_idx, c_idx) in pending:
+                grid_row.append(pending.pop((r_idx, c_idx)))
+                c_idx += 1
+            cs_m = re.search(r'(?i)\bcolspan\s*=\s*["\']?(\d+)', attrs)
+            rs_m = re.search(r'(?i)\browspan\s*=\s*["\']?(\d+)', attrs)
+            cs = min(100, max(1, int(cs_m.group(1)))) if cs_m else 1
+            rs = min(100, max(1, int(rs_m.group(1)))) if rs_m else 1
+            txt = re.sub(r"<[^>]+>", " ", inner).strip()
+            if html.unescape(txt) in (S.LEFT, S.UP):
+                txt = "\\" + txt
+            grid_row.append(txt)
+            for dc in range(1, cs):
+                # &lt; because page() takes a plain '<' for a tag; html.unescape restores it.
+                grid_row.append("[&lt;]")
+            for dr in range(1, rs):
+                pending[(r_idx + dr, c_idx)] = S.UP
+                for dc in range(1, cs):
+                    pending[(r_idx + dr, c_idx + dc)] = "[&lt;]"
+            c_idx += cs
+        # Drain any pending rowspan markers to the right of the last explicit cell in this row
+        rem = sorted(c for (rr, c) in pending if rr == r_idx)
+        for c in rem:
+            while c_idx < c:
+                grid_row.append("")
+                c_idx += 1
+            grid_row.append(pending.pop((r_idx, c)))
+            c_idx += 1
+        grid_rows.append(grid_row)
+    ncols = max((len(r) for r in grid_rows), default=0)
+    if len(grid_rows) < 2 or ncols < 2:
+        return m.group()
+    padded = [r + [""] * (ncols - len(r)) for r in grid_rows]
+    rows = [row(r) for r in padded]
+    return "<br>" + "<br>".join(rows[:1] + ["|" + "---|" * ncols] + rows[1:]) + "<br>"
 
 
 def page(text):

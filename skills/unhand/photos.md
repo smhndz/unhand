@@ -16,6 +16,8 @@ For each photo:
 5. Read any `skipped` lines in the output, then open the `sheet.png` it names. Each piece has a number and `?` means unsure. Every letter of a piece has its own color: the first is red, then blue, green, orange, purple; grey marks are ignored. If many pieces are wrong, the text and the photo do not match: fix the text or the crop and run it again. Reading the same photo and crop again replaces its old pieces.
 6. A line of separate signs, such as `2 + 5 ≤ π`, is written with a space between the signs. The tool then cuts at the gaps, so a sign may have several parts.
 
+If the photos have only equations, digits or a few words, read them, then tell the user in the chat that full lines of text are needed, a page for each language. The page says so too.
+
 Good photos: from straight above, in even light, dark pen, space between the lines. Two or three photos with different words are a good start, and more give each letter more shapes.
 
 Check the sheet yourself before you ask the user anything. For joined Arabic, compare the colors with the letters. If the name is wrong, `fix ID --text ...`. If the piece is smudged or crossed out, `fix ID --skip`. If the name is right but the colors split the letters badly, which is common where letters sit on top of each other (لمـ لحـ نهـ), `fix ID --whole LETTERS` names the badly split ones: they are then used only when the whole piece is written, and the good letters of the piece stay in use. Without letters it counts for all of them.

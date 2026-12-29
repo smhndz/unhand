@@ -19,7 +19,7 @@ There is no template to print and no AI image model. Letters and signs come from
 
 ## Install
 
-Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page.
+Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page, and is needed for a PDF used as your own paper.
 
 **Claude Code**
 
@@ -93,7 +93,15 @@ I have only used it from start to finish in Claude Code. In Codex, Copilot CLI, 
 
 ## How it works
 
-1. **Add photos.** The first time, the page asks for photos and a name. It tells you at once if a photo cannot be opened or is too small. To look around first, try one of the three ready handwritings, two Arabic and one English. You can save several handwritings, yours or a friend's who agreed, and delete them again.
+1. **Add photos of full lines of text**, a page for each language you want to write in:
+
+   | Good: lines of Arabic | Good: lines of English | Not enough: only equations |
+   |---|---|---|
+   | <img src="skills/unhand/scripts/static/guide/arabic.jpg" width="230" alt="A page with seven lines of Arabic writing"> | <img src="skills/unhand/scripts/static/guide/english.jpg" width="230" alt="A page with English sentences and digits"> | <img src="skills/unhand/scripts/static/guide/signs.jpg" width="230" alt="A page with four equations and no sentences"> |
+
+   The tool learns each letter from your photos, so it cannot write text from equations alone. The page shows lines to copy that have nearly every letter, and says so if your photos have too few.
+
+   The first time, the page asks for photos and a name. It tells you at once if a photo cannot be opened or is too small. To look around first, try one of the three ready handwritings, two Arabic and one English. You can save several handwritings, yours or a friend's who agreed, and delete them again.
 2. **Answer.** Letters you wrote many times are settled without questions. The page asks only about the rare and unclear ones.
 3. **Fill the gaps.** It shows which letters, digits and signs your photos do not have, with a few lines to copy by hand. Take a photo of them and they join your handwriting.
 4. **Write.** Type in the text field, attach a file, or write on the page itself. The page follows while you type. If the text has a sign you never wrote, choose what goes there: a similar sign, a simple drawing, an empty space, or your own, written by hand and photographed.
@@ -112,6 +120,8 @@ Arabic and English can share a line, and numbers and punctuation stay where they
 - **Anywhere:** click on a line, inside a word or on an empty spot, and type. Enter goes down a line, more spaces make a wider gap, and Ctrl+Z takes a step back.
 - **A word:** click it, or drag around several. Small buttons appear beside it: color, smaller or larger, thinner or thicker, lighter or darker. Drag the word to move it, or drag the orange dot at its corner to resize it. What no longer fits on its line moves to the next one.
 - **The bar at the top** shows only while something is chosen. It names what you chose, and it centers or moves it, sends its line down, up or to a new page with everything below it, chooses the whole line or table, writes the word in another shape, or deletes it.
+- **Cross out:** press it on a word and type the correction. Leave the correction empty and a wrong word is crossed out, taken from the text nearby, with your word after it. There are twelve kinds of strikes, and no two look the same. In the text field it is `~~wrong~~ right`.
+- **Box answer** draws a frame by hand around the line. In the text field it is `[box]` at its start.
 
 ## Equations
 
@@ -124,6 +134,8 @@ $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$
 ![English: a quadratic equation is typed as LaTeX and each line appears in handwriting](assets/equation.gif)
 
 Fractions, powers, roots, sums, integrals, limits, matrices and Greek letters work, and so do plain x² and √9. An equation with Arabic letters runs from right to left. Equations in a Word file are read too, but not old equation objects.
+
+To line up the `=` signs of several steps, select their lines and press **Align =** among the equation buttons.
 
 ![Five solved examples: an integral, a system, a limit, a matrix product and a sum](assets/examples-en.png)
 
@@ -143,7 +155,7 @@ Double-click an empty line of the page and choose **Table**, or press **Table** 
 
 ![A table of measurements for Ohm's law](assets/table-en.png)
 
-Cells can hold equations. Long cells wrap, a table that fits on one page is kept in one piece, a longer one goes on on the next page, and a mostly Arabic table starts on the right. Tables in Word and HTML files are read too. Merged cells are not supported.
+Cells can hold equations. Long cells wrap, a table that fits on one page is kept in one piece, a longer one goes on on the next page, and a mostly Arabic table starts on the right. Tables in Word and HTML files are read too, with their merged cells. To merge cells yourself, use the buttons in the table window, or type `[<]` in a cell that belongs to the one before it and `[^]` in one that belongs to the one above.
 
 ## Diagrams
 
@@ -176,7 +188,11 @@ The picture must be a line drawing, dark on light paper or light on a dark scree
 - **Style:** tidy, natural or hurried. In the last two, lines lean and bend a little and words differ in size.
 - **Pressure:** some words and letters come out darker, as when you press the pen. Choose how much, or none.
 - **Paper:** lined, white or grid, in A3, A4, A5 or Letter, with three writing sizes and any ink color.
-- **PDF or photo:** the PDF is for printing. The photo shows the sheet with paper and shadow, for sending. After saving, a window gives tips for the printed sheet; you can turn it off.
+- **Your own paper:** add a picture or a PDF of an empty sheet, set its margins and lines, and write on it.
+- **Number of pages:** choose how many pages the text should fill. Size, line spacing and margins change a little, only as far as the text stays readable, and the letters stay the same.
+- **Colors by themselves:** titles, questions and equations each in a color of their own, if you turn it on.
+- **A hand that gets tired:** the writing grows looser and lighter towards the end, if you turn it on.
+- **PDF or photo:** the PDF is for printing. The photo shows the sheet with paper and shadow, for sending. A smaller PDF is one choice away, beside the button. After saving, a window gives tips for the printed sheet; you can turn it off.
 
 ## From Word and web pages
 
@@ -189,7 +205,20 @@ Attach a file, and its text goes under what you already wrote. Centered lines, l
 --- new page ---
 ```
 
+When a pasted text has marks such as `**bold**`, the page offers to clean them. Sums and code such as `2*3*4` stay as they are.
+
 Fonts, bold text and pictures are left out. A diagram can be added from a picture of it.
+
+## Fix a letter, or take your handwriting with you
+
+- **Fix letters**, under your handwriting, shows every shape the tool has of a letter. Leave out one that looks wrong, bring it back, or move the cut between two joined letters.
+- **Export** on the first screen saves a handwriting as one `.unhand` file. The photos are not in it, only the cut letters. Open it on another computer with **Import handwriting**. Whoever has the file can write with that hand, so keep it to yourself.
+
+## Without an agent
+
+Reading photos of handwriting needs someone who can see them. That is your coding agent, or a service you choose with the settings button at the top: Google Gemini, OpenAI, Anthropic Claude, or Ollama on your own computer. For the first three you enter a key of your own, and their prices apply.
+
+**Your photos then leave your computer:** they go to the service you chose, under its terms. With Ollama on this computer they stay here. The setting starts on **Automatic**: the agent if one is connected, otherwise the service if you saved a key. Choose **Agent only** to never send anything to a service. Keys are kept as plain text in `~/.unhand/.secrets.json`. This part has been tried only with made-up answers, not yet with a real key.
 
 ## Why Arabic is different here
 
@@ -206,9 +235,9 @@ Each letter keeps all the shapes you gave it. The tool rotates between them and 
 - Math and Greek signs have been tried only with computer-made sign pages, not yet with signs a person wrote.
 - A typed PDF, Word, HTML or text file is read on your computer, usually in about a second. The agent has to be running for photos, scans, and PDF files with equations or columns, which take longer. The text field stays locked until the text is there.
 - The ready handwritings were made from one page each, so some letters have a single shape.
-- Arabic vowel marks and tanween are left out.
-- A very long word without spaces, such as a web address, is squeezed into one line.
-- Your handwriting and documents stay in `~/.unhand` on your computer. The agent does see the photos you send it, and pictures or scans you attach as text. It reads each file once; its text is saved for the next time.
+- Arabic vowel marks and tanween are left out unless you turn them on; the switch shows when the text has some. Marks you never wrote are drawn by the program.
+- A very long word without spaces, such as a web address, goes on in the next line.
+- Your handwriting and documents stay in `~/.unhand` on your computer. The agent does see the photos you send it, and pictures or scans you attach as text. If you set up a service instead of the agent, it gets them, see [Without an agent](#without-an-agent). Each file is read once; its text is saved for the next time.
 
 ## Use it for your own hand
 

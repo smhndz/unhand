@@ -16,6 +16,7 @@ except ImportError as e:
 import app
 import picker
 import reader
+import templates
 import writer
 from store import HOME, Store, forms, learn, note, reading, ready_copy, request, sheet, text_of
 
@@ -126,9 +127,28 @@ def do_write(a):
     except ValueError:
         sys.exit(f"unknown color {a.color}. Use {', '.join(COLORS)} or #rrggbb")
     store = Store(a.name)
+    hand = store.hand(a.seed)
+    spacing, size, margin, base = a.spacing, a.size, a.margin, None
+    pen_rules = writer.DEFAULT_PEN_RULES if a.pen_rules else None
+    if a.fit_pages is not None:
+        try:
+            fit = writer.fit_pages(
+                hand, text, a.fit_pages, kind=a.paper, page=a.page,
+                spacing_mm=spacing, size_mm=size, margin_mm=margin,
+                align=a.align, look=LOOKS.index(a.look), press=PRESS.index(a.press),
+                diacritics=a.diacritics, fatigue=a.fatigue, pen_rules=pen_rules,
+            )
+        except writer.MissingLetters as e:
+            sys.exit(f"nothing was written. No sample of: {' '.join(e.items)}\n"
+                     "Add a photo that has them, or change the text")
+        if fit is None:
+            sys.exit(f"could not fit text into {a.fit_pages} page(s) within readable bounds")
+        spacing, size, margin = fit["spacing_mm"], fit["size_mm"], fit["margin_mm"]
+        base = fit["base"]
     try:
-        pages = writer.write(store.hand(a.seed), text, a.out, a.paper, color, a.spacing, a.size, a.margin, a.align, a.page,
-                             LOOKS.index(a.look), PRESS.index(a.press))
+        pages = writer.write(hand, text, a.out, a.paper, color, spacing, size, margin, a.align, a.page,
+                             LOOKS.index(a.look), PRESS.index(a.press), diacritics=a.diacritics, fatigue=a.fatigue,
+                             quality=a.quality, pen_rules=pen_rules, old=base)
     except writer.MissingLetters as e:
         sys.exit(f"nothing was written. No sample of: {' '.join(e.items)}\n"
                  "Add a photo that has them, or change the text")
@@ -190,9 +210,18 @@ def do_delete(a):
     print("deleted")
 
 
-def main():
+def _paper_arg(val: str) -> str:
+    if val in ("white", "lined", "grid"):
+        return val
+    if val.startswith("template:") and templates.is_valid_id(val[len("template:"):]):
+        return val
+    raise argparse.ArgumentTypeError("choose white, lined, grid, or template:<12-hex-id>")
+
+
+def main(argv=None):
     for s in (sys.stdout, sys.stderr):
-        s.reconfigure(encoding="utf-8")
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(required=True)
 
@@ -230,7 +259,7 @@ def main():
     c = cmd("write", do_write, "write a text file to PDF")
     c.add_argument("text")
     c.add_argument("--out", default="handwriting.pdf")
-    c.add_argument("--paper", choices=["white", "lined", "grid"], default="white")
+    c.add_argument("--paper", type=_paper_arg, default="white", help="white, lined, grid, or template:<id>")
     c.add_argument("--page", choices=list(writer.PAGES), default="a4")
     c.add_argument("--color", default="blue")
     c.add_argument("--spacing", type=float, help="mm between lines")
@@ -242,13 +271,20 @@ def main():
     c.add_argument("--photo", help="also save every page as a photo of the paper, for sending instead of printing")
     c.add_argument("--seed", type=int)
     c.add_argument("--preview", help="also save page 1 as an image")
+    c.add_argument("--diacritics", action="store_true", help="render Arabic diacritics (tashkeel)")
+    c.add_argument("--fatigue", action="store_true", help="simulate progressive hand fatigue across pages")
+    c.add_argument("--quality", choices=list(writer.PDF_PRESETS), default="print",
+                   help="PDF quality/DPI preset: print (300 DPI), balanced (200 DPI), compact (150 DPI)")
+    c.add_argument("--fit-pages", type=int, metavar="N", help="auto-adjust size, spacing, and margins to fit N pages")
+    c.add_argument("--pen-rules", action="store_true", help="color headings, questions, and equations automatically like a notebook")
     c = cmd("delete", do_delete, "delete a saved handwriting")
     c.add_argument("--yes", action="store_true")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     try:
         a.fn(a)
     except (reader.ReadError, OSError, ValueError) as e:
         sys.exit(str(e))
+    return 0
 
 
 if __name__ == "__main__":

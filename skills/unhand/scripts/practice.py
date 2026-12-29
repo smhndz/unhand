@@ -1,4 +1,6 @@
 """What a handwriting still lacks, and a short page to copy by hand that has it."""
+from __future__ import annotations
+
 import unicodedata
 
 import formula
@@ -14,6 +16,7 @@ GROUPS = {
     "math": "+ - × ÷ = < > ≤ ≥ ≠ ± ≈ ∞ Σ Π ∫ ∂ ∇ → ∈ ∪ ∩ ⊂ ∅ ∀ ∃ °",
     "greek": "α β γ δ ε θ λ μ π ρ σ τ φ ψ ω Δ Ω",
     "indic": "٠ ١ ٢ ٣ ٤ ٥ ٦ ٧ ٨ ٩",
+    "diacritics": " ".join(S.DIACRITICS),
 }
 # short words that together have every form of every Arabic letter
 WORDS = """باب بيت شباب كتاب تفاح ستة بنات ثلج مثل ثالث حارث جبل شجر خليج دجاج حبر بحر ملح صباح خبز نخلة مطبخ خوخ درس مدرسة
@@ -51,11 +54,20 @@ def lacks(hand, groups=GROUPS):
     for g in groups:
         if g == "arabic":
             miss = sorted(f for f in KNOWN if not fine(f))
+        elif g == "diacritics":
+            has_arabic = any(S.is_arabic(t) for t in hand.where)
+            has_diacritics = any(d in hand.where for d in S.DIACRITICS)
+            miss = list(S.DIACRITICS) if has_arabic and not has_diacritics else []
         else:
             miss = [c for c in GROUPS[g].split() if c not in hand.where]
         if miss:
             out[g] = miss
     return out
+
+
+def letters(hand):
+    """Which alphabets the photos really had: at least half of the letters, not a stray x from an equation."""
+    return [g for g in ("arabic", "small") if sum(c in hand.where for c in GROUPS[g].split()) >= len(GROUPS[g].split()) / 2]
 
 
 def label(item):
@@ -81,6 +93,8 @@ def page(items):
         words.append(best)
         left -= BANK[best]
     lines = [" ".join(words[i:i + 6]) for i in range(0, len(words), 6)]
+    diac = [c for c in signs if c in S.DIACRITICS]
+    signs = [c for c in signs if c not in S.DIACRITICS]
     row = signs * 2 if len(signs) <= 20 else signs
     digit = "2580"
     for i in range(0, len(row), 7):
@@ -97,6 +111,8 @@ def page(items):
         if mixed[-1] not in digit:
             mixed.append(digit[(len(some) // 2 + 1) % 4])
         lines.append(" ".join(mixed))
+    if diac:
+        lines.append(" ".join(diac))
     return lines
 
 

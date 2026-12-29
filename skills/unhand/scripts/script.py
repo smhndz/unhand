@@ -1,10 +1,15 @@
 """What the tool knows about letters: joining, dots, widths and writing direction."""
+from __future__ import annotations
+
 import functools
 import re
 import unicodedata
 
 NON_JOIN = set("اأإآٱدذرزوؤةىءژ") | {"لا", "لأ", "لإ", "لآ"}
 TOKEN = re.compile("لا|لأ|لإ|لآ|.", re.S)
+DIACRITICS = "\u064e\u064f\u0650\u0651\u0652\u064b\u064c\u064d"
+ABOVE_DIACRITICS = "\u064e\u064f\u0651\u0652\u064b\u064c"
+BELOW_DIACRITICS = "\u0650\u064d"
 
 # token -> (body it is drawn on, where the marks go, how many; "h" hamza, "m" madda)
 MARKS = {
@@ -36,10 +41,42 @@ FORMULA = re.compile(r"\$\$(.+?)\$\$|\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)|\\\((.+?)
                      r"|([^\s،؛؟]*[⁰¹²³⁴-⁹⁺⁻ⁿ₀-₉½¼¾⅓⅔√](?:(?<=√)\([^()]*\))?[^\s،؛؟]*)")
 
 
-def clean(text):
+def clean(text: str, keep_diacritics: bool = False) -> str:
     """Drop vowel marks, tatweel and invisible characters, and use one sign for signs that look alike."""
     text = unicodedata.normalize("NFC", text).translate(SAME)
-    return "".join(c for c in text if c == "\n" or unicodedata.category(c) not in ("Mn", "Cf", "Cc"))
+    return "".join(
+        c for c in text
+        if c == "\n" or (keep_diacritics and c in DIACRITICS) or unicodedata.category(c) not in ("Mn", "Cf", "Cc")
+    )
+
+
+def attach_diacritics(text: str) -> list[tuple[str, list[str], list[str]]]:
+    """Tokenize text preserving لا/لأ/لإ/لآ ligatures and attach above/below Arabic diacritics to each base token.
+    Normalizes above_marks so Shadda (U+0651) always comes first (closest to the letter body)."""
+    raw: list[tuple[str, list[str], list[str]]] = []
+    for c in text:
+        if c in DIACRITICS:
+            if raw:
+                if c in ABOVE_DIACRITICS:
+                    raw[-1][1].append(c)
+                elif c in BELOW_DIACRITICS:
+                    raw[-1][2].append(c)
+            continue
+        raw.append((c, [], []))
+    out: list[tuple[str, list[str], list[str]]] = []
+    i, n = 0, len(raw)
+    while i < n:
+        ch, above, below = raw[i]
+        if ch == "ل" and i + 1 < n and raw[i + 1][0] in "اأإآ":
+            ch = ch + raw[i + 1][0]
+            above = above + raw[i + 1][1]
+            below = below + raw[i + 1][2]
+            i += 2
+        else:
+            i += 1
+        above = [m for m in above if m == "\u0651"] + [m for m in above if m != "\u0651"]
+        out.append((ch, above, below))
+    return out
 
 
 def tokens(text):
@@ -101,7 +138,7 @@ HOLDERS = "".join(chr(0xE000 + i) for i in range(1000))  # each stands for one f
 def levels(line, rtl):
     """Unicode bidi levels, except that signs stuck to a Latin word or a number (C++, 50%, -5) stay with it."""
     base, n = "R" if rtl else "L", len(line)
-    t = ["R" if is_arabic(c) else "L" if c.isalpha() else "n" if c.isdigit() or c in HOLDERS else "" for c in line]
+    t = ["R" if is_arabic(c) or c in DIACRITICS else "L" if c.isalpha() else "n" if c.isdigit() or c in HOLDERS else "" for c in line]
     for i, c in enumerate(line):
         if t[i] or c == " ":
             continue
@@ -177,6 +214,8 @@ def split_words(line, formulas=False):
         if c == " ":
             gaps.append(lv)
             words.append([])
+        elif c in DIACRITICS and w and w[-1][1] is True:
+            w[-1] = (w[-1][0], True, w[-1][2] + c)
         elif w and w[-1][:2] == (lv, ar) and (ar or lv % 2 == 0):
             w[-1] = (lv, ar, w[-1][2] + c)
         else:
@@ -237,6 +276,137 @@ DRAWING = re.compile(r"\s*\[(?:drawing|رسم) ?(\d{1,6})\]\s*", re.I)
 SIDES = {"center": "middle", "right": "right", "left": "left", "وسط": "middle", "يمين": "right", "يسار": "left"}
 # [at 40] some words: they start at 40% of the way from the left margin to the right one
 SIDE = re.compile(r"[\s\u200e\u200f\u2066-\u2069]*\[(%s|(?:at|عند) ?\d{1,3})\][ \t]*" % "|".join(SIDES), re.I)
+BOX_TAG = re.compile(r"[\s\u200e\u200f\u2066-\u2069]*\[(?:box|مربع)\][ \t]*", re.I)
+ALIGN_START = re.compile(r"^\s*\[(?:align|محاذاة)\]\s*$", re.I)
+ALIGN_END = re.compile(r"^\s*\[/(?:align|محاذاة)\]\s*$", re.I)
+_HEADING_RE = re.compile(r"^([ \t]*#{1,6}[ \t]+)(.*)$")
+_QUESTION_RE = re.compile(
+    r"^\s*(?:(?:سؤال|question)(?:\s*\d+)?\s*[:\-.)،\s]|(?:س|q)(?:\s*\d+\s*[:\-.)،\s]|\s*[:\-.)،]))",
+    re.I,
+)
+_DISPLAY_EQ_RE = re.compile(
+    r"^\s*(?:\$\$(?:(?!\$\$).)+\$\$|\\\[(?:(?!\\\]).)+\\\]|\$(?!\s)[^$\n]+?(?<!\s)\$)\s*$",
+    re.S,
+)
+CROSSOUT = re.compile(r"~~(.+?)~~")
+
+
+def classify_line(
+    line: str,
+    *,
+    side: str | int | None = None,
+    is_first_nonempty: bool = False,
+) -> tuple[str, str]:
+    """Classify a raw or side-note-stripped line into (heading|question|equation|body, clean_line)."""
+    m_head = _HEADING_RE.match(line)
+    if m_head:
+        return "heading", m_head.group(2)
+    stripped = line.strip()
+    if not stripped:
+        return "body", line
+    if _DISPLAY_EQ_RE.fullmatch(stripped):
+        return "equation", line
+    if side == "middle":
+        return "heading", line
+    is_q = bool(_QUESTION_RE.match(stripped)) or stripped.endswith(("؟", "?"))
+    words = stripped.split()
+    if (
+        stripped.endswith(":")
+        and 1 <= len(words) <= 7
+        and not is_q
+        and "$" not in stripped
+    ):
+        return "heading", line
+    if is_q:
+        return "question", line
+    if (
+        is_first_nonempty
+        and 1 <= len(words) <= 8
+        and len(stripped) < 65
+        and not stripped.endswith((".", "،", ",", "؟", "?", ";", "؛"))
+        and "$" not in stripped
+        and "\\(" not in stripped
+        and "\\[" not in stripped
+    ):
+        return "heading", line
+    return "body", line
+
+
+def parse_line_modifiers(line: str) -> tuple[dict, str]:
+    """Recognize [box] / [مربع] prefix (before or after [center]/[left]/[right]/[at N])."""
+    m_box = BOX_TAG.match(line)
+    if m_box:
+        return {"box": True}, line[m_box.end():]
+    m_side = SIDE.match(line)
+    if m_side:
+        m_box2 = BOX_TAG.match(line, m_side.end())
+        if m_box2:
+            return {"box": True}, line[:m_side.end()] + line[m_box2.end():]
+    return {"box": False}, line
+
+
+def _line_prefix_len(line: str) -> int:
+    """Length of leading [box]/[side]/heading-marker prefixes stripped before tokenization."""
+    pos, left = 0, [BOX_TAG, SIDE]  # each counts once, a second one is written as text
+    while m := next((m for m in (x.match(line, pos) for x in left) if m), None):
+        pos = m.end()
+        left.remove(m.re)
+    m_head = _HEADING_RE.match(line[pos:])
+    if m_head:
+        pos += len(m_head.group(1))
+    return pos
+
+
+def parse_crossouts(line: str) -> tuple[str, set[int]]:
+    """Strip ~~...~~ delimiters around single or multi-word spans and return (clean_line, crossed_word_indices).
+    Word indices match the words in clean_line (ignoring leading line-side notes like [center]/[right]/[at 40])."""
+    if "~~" not in line:
+        return line, set()
+    m_side = SIDE.match(line)
+    prefix = line[:m_side.end()] if m_side else ""
+    body = line[m_side.end():] if m_side else line
+
+    clean_parts: list[str] = []
+    crossed_char_spans: list[tuple[int, int]] = []
+    pos = 0
+    out_len = 0
+    for m in CROSSOUT.finditer(body):
+        before = body[pos:m.start()]
+        clean_parts.append(before)
+        out_len += len(before)
+        inner = m.group(1)
+        clean_parts.append(inner)
+        crossed_char_spans.append((out_len, out_len + len(inner)))
+        out_len += len(inner)
+        pos = m.end()
+    clean_parts.append(body[pos:])
+    clean_body = "".join(clean_parts)
+
+    if not crossed_char_spans:
+        return line, set()
+
+    crossed_indices: set[int] = set()
+    for idx, char_list in enumerate(spans(units(clean_body))):
+        if not char_list:
+            continue
+        w_start, w_end = char_list[0][0], char_list[-1][1]
+        if any(w_start < ce and w_end > cs for cs, ce in crossed_char_spans):
+            crossed_indices.add(idx)
+
+    return prefix + clean_body, crossed_indices
+
+
+def _strip_crossout_units(signs: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
+    """Drop ~~ delimiter characters belonging to matched ~~...~~ spans while preserving original offsets."""
+    text = "".join(c for c, _, _ in signs)
+    if "~~" not in text:
+        return signs
+    skip: set[int] = set()
+    for m in CROSSOUT.finditer(text):
+        skip.update((m.start(), m.start() + 1, m.end() - 2, m.end() - 1))
+    if not skip:
+        return signs
+    return [item for idx, item in enumerate(signs) if idx not in skip]
 
 
 def side_of(line):
@@ -278,11 +448,11 @@ def blocks(text, at=None):
     return out
 
 
-def origin(raw):
+def origin(raw, keep_diacritics=False):
     """The clean text, and where each of its signs stands in the raw one. One number more tells where the text ends."""
     out, at, start = [], [], 0
     for line in raw.split("\n"):
-        text, places = _origin(line + "\n")
+        text, places = _origin(line + "\n", keep_diacritics)
         out.append(text)
         at += [start + i for i in places]
         start += len(line) + 1
@@ -290,15 +460,16 @@ def origin(raw):
 
 
 @functools.lru_cache(4096)
-def _origin(line):
+def _origin(line, keep_diacritics=False):
     out, at, i = [], [], 0
     while i < len(line):
         j = i + 1
         while j < len(line) and unicodedata.combining(line[j]):
             j += 1
-        for c in clean(line[i:j]):
+        chunk = clean(line[i:j], keep_diacritics=keep_diacritics)
+        for idx, c in enumerate(chunk):
             out.append(c)
-            at.append(i)
+            at.append(min(i + idx, j - 1) if keep_diacritics else i)
         i = j
     return "".join(out), at
 
@@ -327,13 +498,13 @@ def spans(signs):
 def stands(line, cell=None):
     """(first place for the pen, last one, places of the signs of every word) of a line without its note, or of a cell."""
     if cell is None:
-        k = len(line) - len(side_of(line)[1])
-        return k, len(line), spans(units(line[k:], k))
+        k = _line_prefix_len(line)
+        return k, len(line), spans(_strip_crossout_units(units(line[k:], k)))
     every = cell_spots(line)
     if cell >= len(every):
         return None, None, []
     a, z, signs = every[cell]
-    return a, z, spans(signs)
+    return a, z, spans(_strip_crossout_units(signs))
 
 
 @functools.lru_cache(1024)
@@ -386,10 +557,90 @@ def move(text, line, word, how, mark="--- new page ---"):
     return "\n".join(lines)
 
 
+LEFT, UP = "[<]", "[^]"  # this cell belongs to the one before it, or to the one above it. A plain < or ^ is a sign to write
+
+
+def unescape_cell(text: str) -> str:
+    """A cell that really says [<] or [^] is typed as \\[<] or \\[^]."""
+    return re.sub(r"^\\(\[[<^]\])$", r"\1", text.strip()) if text.strip() in ("\\" + LEFT, "\\" + UP) else text
+
+
+def table_spans(rows: list[list[str]]) -> tuple[dict[tuple[int, int], tuple[int, int]], set[tuple[int, int]]]:
+    """Parse table merge markers: '[<]' merges left (colspan), '[^]' merges up (rowspan).
+    A plain '<' or '^' and the escaped '\\[<]' and '\\[^]' are treated as literal cells, not merge markers.
+    Invalid, out-of-bounds, ragged, or non-rectangular markers never raise IndexError
+    and fall back safely to normal (1, 1) cells."""
+    spans_map: dict[tuple[int, int], tuple[int, int]] = {}
+    covered: set[tuple[int, int]] = set()
+    owner: dict[tuple[int, int], tuple[int, int]] = {}
+
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            if (r, c) in covered:
+                continue
+            raw = cell.strip()
+            if raw == LEFT:
+                if c > 0 and (r, c - 1) in owner:
+                    ar, ac = owner[(r, c - 1)]
+                    rspan, cspan = spans_map[(ar, ac)]
+                    if ar == r and rspan == 1 and ac + cspan == c:
+                        spans_map[(ar, ac)] = (rspan, cspan + 1)
+                        covered.add((r, c))
+                        owner[(r, c)] = (ar, ac)
+                        continue
+                spans_map[(r, c)] = (1, 1)
+                owner[(r, c)] = (r, c)
+            elif raw == UP:
+                if r > 0 and (r - 1, c) in owner:
+                    ar, ac = owner[(r - 1, c)]
+                    rspan, cspan = spans_map[(ar, ac)]
+                    if (
+                        c == ac
+                        and ar + rspan == r
+                        and ac + cspan <= len(row)
+                        and all(
+                            (r, cc) not in covered
+                            and (row[cc].strip() == UP if cc == ac else row[cc].strip() in (UP, LEFT))
+                            for cc in range(ac, ac + cspan)
+                        )
+                    ):
+                        spans_map[(ar, ac)] = (rspan + 1, cspan)
+                        for cc in range(ac, ac + cspan):
+                            covered.add((r, cc))
+                            owner[(r, cc)] = (ar, ac)
+                        continue
+                spans_map[(r, c)] = (1, 1)
+                owner[(r, c)] = (r, c)
+            else:
+                spans_map[(r, c)] = (1, 1)
+                owner[(r, c)] = (r, c)
+
+    return spans_map, covered
+
+
 def loose(text):
-    """Every line and every table cell."""
-    return [x for b in blocks(text) for x in ([side_of(b)[1]] if isinstance(b, str) else [c for r in b for c in r])
-            if not NEW_PAGE.fullmatch(x) and not DRAWING.fullmatch(x)]
+    """Every line and every table cell (excluding absorbed merge markers and block tags)."""
+    out = []
+    for b in blocks(text):
+        if isinstance(b, str):
+            if ALIGN_START.fullmatch(b) or ALIGN_END.fullmatch(b):
+                continue
+            _, s = parse_line_modifiers(b)
+            _, s = side_of(s)
+            _, s = classify_line(s)
+            x = parse_crossouts(s)[0]
+            if not NEW_PAGE.fullmatch(x) and not DRAWING.fullmatch(x):
+                out.append(x)
+        else:
+            _, covered = table_spans(b)
+            for r_idx, r in enumerate(b):
+                for c_idx, c in enumerate(r):
+                    if (r_idx, c_idx) in covered:
+                        continue
+                    x = parse_crossouts(unescape_cell(c))[0]
+                    if not NEW_PAGE.fullmatch(x) and not DRAWING.fullmatch(x):
+                        out.append(x)
+    return out
 
 
 def singles(line):

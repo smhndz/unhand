@@ -1,6 +1,6 @@
 {
   "name": "unhand",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Learns your handwriting from photos, Arabic or English, and writes new text, tables, equations and diagrams with it as a PDF.",
   "type": "module",

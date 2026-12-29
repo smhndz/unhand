@@ -2,6 +2,44 @@
 
 [العربية](#العربية)
 
+## 0.4.0 (30 December 2026)
+
+**Correct like on paper**
+
+- Cross a word out and write the correction after it. Without a correction a wrong word is crossed out and yours follows it. Twelve kinds of strikes, each drawn anew.
+- A frame drawn by hand around an answer.
+- The `=` signs of several steps under each other.
+
+**Paper**
+
+- Your own paper from a picture or a PDF, with its margins and lines.
+- Choose the number of pages, and the writing fits itself to it with the same letters.
+- Titles, questions and equations in colors of their own, and a hand that gets tired, both only if you turn them on.
+- Three PDF sizes.
+- Lines no longer run into each other, and words keep a clear space between them.
+
+**Letters**
+
+- The page shows what to photograph: full lines of text, not only equations. If the photos have too few letters, it says so and asks for another one.
+- See every shape of a letter, leave out the bad ones, and move the cut between joined letters.
+- Arabic vowel marks, if you turn them on.
+- Save a handwriting as one file and open it on another computer.
+
+**Text and tables**
+
+- Merged cells, also from Word and HTML files.
+- Long words and web addresses go on in the next line.
+- Clean the marks out of a pasted text; sums and code stay whole.
+
+**Without an agent**
+
+- Photos can be read by Gemini, OpenAI, Claude or Ollama with your own key. They are then sent to that service. Tried only with made-up answers so far.
+
+**Simpler page**
+
+- Fewer buttons beside the text: what only some texts need appears when a text needs it.
+- The page accepts requests only from itself.
+
 ## 0.3.0 (27 December 2026)
 
 ![A printed diagram becomes pen strokes and handwriting, then one box is moved and all of it is made smaller](assets/picture.gif)
@@ -65,6 +103,44 @@ To update in Claude Code, open `/plugin`, go to **Installed**, choose unhand and
 <div dir="rtl">
 
 # العربية
+
+## النسخة 0.4.0 (30 كانون الأول 2026)
+
+**التصحيح مثل الورق**
+
+- اشطب كلمة واكتب تصحيحها بعدها. وإذا لم تكتب تصحيحاً تُشطب كلمة خاطئة وتُكتب كلمتك بعدها. وللشطب اثنا عشر شكلاً، وكل مرة يُرسم من جديد.
+- إطار مرسوم باليد حول الجواب.
+- علامات `=` في الخطوات تحت بعضها.
+
+**الورقة**
+
+- ورقتك أنت من صورة أو ملف PDF، بهوامشها وأسطرها.
+- اختر عدد الصفحات فيتغير الحجم ليناسبه وتبقى الحروف نفسها.
+- لون خاص للعناوين والأسئلة والمعادلات، ويد تتعب مع طول الكتابة، وكلاهما إذا شغّلته فقط.
+- ثلاثة أحجام لملف PDF.
+- لا تتداخل الأسطر مع بعضها، وتبقى مسافة واضحة بين الكلمات.
+
+**الحروف**
+
+- تعرض الصفحة شكل الصور المطلوبة: أسطر كاملة لا معادلات فقط. وإذا كانت الحروف في الصور قليلة تنبهك وتطلب صورة أخرى.
+- شاهد كل أشكال الحرف، واستبعد السيئ منها، وعدّل مكان القص بين الحروف المتصلة.
+- الحركات والتنوين إذا شغّلتها.
+- احفظ خطك في ملف واحد وافتحه على جهاز آخر.
+
+**النص والجداول**
+
+- خلايا مدموجة، ومن ملفات Word وHTML أيضاً.
+- الكلمات الطويلة وروابط المواقع تكمل في السطر التالي.
+- تنظيف النص المنسوخ من رموز التنسيق، وتبقى المسائل والأكواد كما هي.
+
+**بدون مساعد**
+
+- يمكن أن يقرأ الصور Gemini أو OpenAI أو Claude أو Ollama بمفتاحك أنت، وعندها تُرسل الصور إلى تلك الخدمة. جُرّب هذا بردود مصطنعة فقط حتى الآن.
+
+**صفحة أبسط**
+
+- أزرار أقل بجانب النص: ما تحتاجه بعض النصوص فقط يظهر عندما يحتاجه النص.
+- الصفحة لا تقبل الطلبات إلا من نفسها.
 
 ## النسخة 0.3.0 (27 كانون الأول 2026)
 

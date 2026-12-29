@@ -237,11 +237,14 @@ class Box:
 
     def __init__(self, w=0.0, up=0.0, down=0.0, items=()):
         self.w, self.up, self.down, self.items = w, up, down, list(items)
+        self.eq_x = None
 
     def put(self, b, x, y=0.0):
         self.items += [(img, ix + x, iy + y) for img, ix, iy in b.items]
         self.up, self.down = max(self.up, b.up - y), max(self.down, b.down + y)
         self.w = max(self.w, x + b.w)
+        if self.eq_x is None and getattr(b, "eq_x", None) is not None:
+            self.eq_x = b.eq_x + x
         return self
 
 
@@ -495,7 +498,10 @@ class Writer:
         if t in "()[]{}|" and not self.has(t):
             return self.delim(t, size * 1.6, size * .3, size)
         if kind in ("bin", "rel"):
-            return self.sign(t, size)
+            b = self.sign(t, size)
+            if t == "=":
+                b.eq_x = b.w / 2.0
+            return b
         return self.glyph(t, size)
 
     def scripts(self, base, sup, sub, size):
@@ -616,14 +622,24 @@ def sketch(hand, sign, size):
     return flat(w.stroke(*[[(x * size, -y * size) for x, y in line] for line in SKETCH[sign]]))
 
 
-def draw(hand, src, size):
-    """Returns (ink image, baseline row)."""
+def draw_info(hand, src, size):
+    """Returns (ink image, baseline row, eq_x_fraction_or_None)."""
     w = Writer(hand, is_rtl(src))
     w.k, w.least = size, size * .5
-    return flat(w.lay(parse(src), size))
+    box = w.lay(parse(src), size)
+    img, base, x0 = _flat_with_x0(box)
+    eq_frac = None
+    if box.eq_x is not None and img.shape[1] > 0:
+        eq_frac = float((box.eq_x - x0) / img.shape[1])
+    return img, base, eq_frac
 
 
-def flat(box):
+def draw(hand, src, size):
+    """Returns (ink image, baseline row)."""
+    return draw_info(hand, src, size)[:2]
+
+
+def _flat_with_x0(box):
     if not box.items:
         raise FormulaError("the formula is empty")
     x0 = min(x for _, x, _ in box.items)
@@ -635,4 +651,9 @@ def flat(box):
         r, c = int(round(y - y0)), int(round(x - x0))
         spot = out[r:r + img.shape[0], c:c + img.shape[1]]
         np.maximum(spot, img[:spot.shape[0], :spot.shape[1]], out=spot)
-    return out, int(round(-y0))
+    return out, int(round(-y0)), x0
+
+
+def flat(box):
+    img, base, _ = _flat_with_x0(box)
+    return img, base

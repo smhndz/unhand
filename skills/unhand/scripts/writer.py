@@ -1,4 +1,6 @@
 """Write any text with the saved letter pieces."""
+from __future__ import annotations
+
 import contextlib
 import difflib
 import functools
@@ -13,11 +15,32 @@ from PIL import Image
 import drawing
 import formula
 import script as S
+import templates
 from reader import STRAY, bare_letters, label_marks, level, odd_ones
 
 DPI = 300
+PDF_PRESETS: dict[str, tuple[int, int]] = {"print": (300, 93), "balanced": (200, 85), "compact": (150, 75)}
 PAGES = {"a4": (210, 297), "a5": (148, 210), "a3": (297, 420), "letter": (215.9, 279.4)}  # mm
 FORMS = {(False, False): "alone", (False, True): "start", (True, True): "middle", (True, False): "end"}
+DEFAULT_PEN_RULES: dict[str, dict[str, object]] = {
+    "heading": {"color": "#a81c24", "scale": 1.18},
+    "question": {"color": "#1c1c20", "scale": 1.0},
+    "equation": {"color": "#14613a", "scale": 1.0},
+}
+
+
+def _parse_rgb(color_val) -> tuple[int, int, int] | None:
+    if color_val is None:
+        return None
+    if isinstance(color_val, (tuple, list)) and len(color_val) >= 3:
+        return int(color_val[0]), int(color_val[1]), int(color_val[2])
+    if isinstance(color_val, str) and color_val.strip():
+        s = color_val.strip().lstrip("#")
+        if len(s) == 6:
+            return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+        if len(s) == 3:
+            return int(s[0] * 2, 16), int(s[1] * 2, 16), int(s[2] * 2, 16)
+    return None
 
 
 DRAW = "draw"  # a sign made of plain pen strokes, because the person never wrote it
@@ -387,9 +410,141 @@ class Hand:
         toks = [t if self.stand.get(t, DRAW) == DRAW else self.stand[t] for t in toks]
         return toks, [linked(a, b) if arabic else None for a, b in zip(toks, toks[1:])]
 
-    def run(self, arabic, text, size):
+    def _diacritic_glyph(self, mark: str, size: float, rng: random.Random) -> np.ndarray:
+        """Render a single Arabic diacritic: learned sample if available, else procedural pen stroke."""
+        if mark in self.where:
+            num, a, _, _ = rng.choice(self.where[mark])
+            p = self.pieces[num]
+            cut = self.cutting(num, a, 1)
+            k = size / max(1.0, p["unit"]) * rng.uniform(.94, 1.06)
+            src = cut["full"]
+            if src.size and (src > .05).any():
+                h, w = max(2, int(round(src.shape[0] * k))), max(2, int(round(src.shape[1] * k)))
+                img = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR).astype(np.float32)
+                ys, xs = np.where(img > .05)
+                if len(ys):
+                    return img[ys.min():ys.max() + 1, xs.min():xs.max() + 1].copy()
+
+        w = formula.Writer(self, False)
+        w.k = size * .78
+        w.r = rng
+        s = float(size)
+        j = lambda v: v + rng.uniform(-.02, .02) * s
+
+        if mark in ("\u064e", "\u0650"):  # Fatha / Kasra: short diagonal stroke
+            strokes = [[(j(s * .36), j(0.0)), (j(0.0), j(s * .19))]]
+        elif mark in ("\u064b", "\u064d"):  # Fathatan / Kasratan: parallel double strokes
+            strokes = [
+                [(j(s * .36), j(0.0)), (j(0.0), j(s * .18))],
+                [(j(s * .38), j(s * .16)), (j(s * .02), j(s * .34))],
+            ]
+        elif mark == "\u064f":  # Damma: small curled loop/comma
+            strokes = [
+                formula.arc(j(s * .24), j(s * .12), s * .11, s * .10, -60, 290, 12),
+                [(j(s * .34), j(s * .14)), (j(s * .28), j(s * .29)), (j(s * .08), j(s * .34))],
+            ]
+        elif mark == "\u064c":  # Dammatan: double/looped damma
+            strokes = [
+                formula.arc(j(s * .22), j(s * .14), s * .10, s * .09, -60, 290, 10),
+                [(j(s * .31), j(s * .16)), (j(s * .25), j(s * .30)), (j(s * .07), j(s * .35))],
+                formula.arc(j(s * .32), j(s * .09), s * .11, s * .09, -30, 200, 10),
+            ]
+        elif mark == "\u0652":  # Sukun: small open circle
+            strokes = [formula.arc(j(s * .14), j(s * .14), s * .12, s * .12, 15, 345, 14)]
+        else:  # Shadda (\u0651): small w-like three-tooth mark
+            strokes = [[
+                (j(0.0), j(s * .02)),
+                (j(s * .04), j(s * .22)),
+                (j(s * .14), j(s * .22)),
+                (j(s * .19), j(s * .05)),
+                (j(s * .24), j(s * .22)),
+                (j(s * .34), j(s * .22)),
+                (j(s * .39), j(0.0)),
+            ]]
+
+        glyph = w.stroke(*strokes).items[0][0].astype(np.float32)
+        ys, xs = np.where(glyph > .03)
+        if len(ys):
+            return glyph[ys.min():ys.max() + 1, xs.min():xs.max() + 1].copy()
+        return glyph
+
+    def _apply_diacritics(self, img, up, x0, x1, spots, attached, size, rng):
+        """Place above/below diacritics collision-aware on a flipped Arabic run, expanding canvas cleanly."""
+        H, W = img.shape
+        base_gap = max(2, int(round(.16 * size)))
+        stack_gap = max(2, int(round(.12 * size)))
+        placements = []
+
+        for t, (_, above, below) in enumerate(attached):
+            if not above and not below:
+                continue
+            col0 = int(max(0, np.floor(x1 - spots[t][1])))
+            col1 = int(min(W, np.ceil(x1 - spots[t][0])))
+            if col1 <= col0:
+                col0, col1 = max(0, col0 - 2), min(W, col0 + 2)
+            cx = .5 * (col0 + col1)
+
+            # Actual vertical ink bounds in this token's horizontal slice (includes dots like ش or ب)
+            s0, s1 = max(0, col0 - 2), min(W, col1 + 2)
+            rows = np.where((img[:, s0:s1] > .08).any(1))[0]
+            if not len(rows):
+                rows = np.where((img > .08).any(1))[0]
+            if len(rows):
+                top_ink_y, bottom_ink_y = int(rows[0]), int(rows[-1])
+            else:
+                top_ink_y = max(0, up - int(size * .8))
+                bottom_ink_y = min(H - 1, up + int(size * .2))
+
+            cur_top = top_ink_y
+            for idx, mark in enumerate(above):
+                glyph = self._diacritic_glyph(mark, size, rng)
+                mh, mw = glyph.shape
+                gap = base_gap if idx == 0 else stack_gap
+                y0 = cur_top - gap - mh
+                mx = int(round(cx + rng.uniform(-.04, .04) * size - mw / 2))
+                placements.append((glyph, mx, y0))
+                cur_top = y0
+
+            cur_bot = bottom_ink_y
+            for idx, mark in enumerate(below):
+                glyph = self._diacritic_glyph(mark, size, rng)
+                mh, mw = glyph.shape
+                gap = base_gap if idx == 0 else stack_gap
+                y0 = cur_bot + gap + 1
+                mx = int(round(cx + rng.uniform(-.04, .04) * size - mw / 2))
+                placements.append((glyph, mx, y0))
+                cur_bot = y0 + mh - 1
+
+        if not placements:
+            return img, up, 0, 0
+
+        min_y = min(y0 for _, _, y0 in placements)
+        max_y = max(y0 + g.shape[0] for g, _, y0 in placements)
+        min_x = min(mx for _, mx, _ in placements)
+        max_x = max(mx + g.shape[1] for g, mx, _ in placements)
+
+        pad_top = max(0, 2 - min_y)
+        pad_bottom = max(0, max_y + 2 - H)
+        pad_left = max(0, 1 - min_x)
+        pad_right = max(0, max_x + 1 - W)
+
+        if pad_top or pad_bottom or pad_left or pad_right:
+            img = np.pad(img, ((pad_top, pad_bottom), (pad_left, pad_right)))
+            up += pad_top
+
+        for glyph, mx, y0 in placements:
+            yy, xx = y0 + pad_top, mx + pad_left
+            view = img[yy:yy + glyph.shape[0], xx:xx + glyph.shape[1]]
+            np.maximum(view, glyph, out=view)
+
+        return img, up, pad_left, pad_right
+
+    def run(self, arabic, text, size, diacritics=False):
         """Draw one Arabic or non-Arabic run. Returns image and baseline row."""
-        toks, links = self.split(arabic, text)
+        has_diac = bool(arabic and diacritics and any(c in S.DIACRITICS for c in text))
+        attached = S.attach_diacritics(text) if has_diac else None
+        base_text = "".join(b for b, _, _ in attached) if attached is not None else text
+        toks, links = self.split(arabic, base_text)
         path, bad = self.choose(toks, links)
         if bad and not self.blanks:
             raise MissingLetters([(toks[i], FORMS[bool(i and links[i - 1]), bool(i < len(toks) - 1 and links[i])]
@@ -448,21 +603,45 @@ class Hand:
             cols = np.append(cols, [int(size * 3), int(pen)])
         x0, x1 = int(cols.min()), int(cols.max()) + 1
         canvas, at = canvas[:, x0:x1], []
-        for t, one in enumerate(S.tokens(text) if arabic else text):  # letters meet in the middle of the gap
-            a = (spots[t][0] + spots[t - 1][1]) / 2 if t else x0
-            b = (spots[t][1] + spots[t + 1][0]) / 2 if t + 1 < len(spots) else x1
-            at += [a + (b - a) * q / len(one) for q in range(len(one))]
+        if attached is not None:
+            for t, (one, above, below) in enumerate(attached):
+                a = (spots[t][0] + spots[t - 1][1]) / 2 if t else x0
+                b = (spots[t][1] + spots[t + 1][0]) / 2 if t + 1 < len(spots) else x1
+                span_len = len(one) + len(above) + len(below)
+                at += [a + (b - a) * q / span_len for q in range(span_len)]
+        else:
+            for t, one in enumerate(S.tokens(base_text) if arabic else base_text):  # letters meet in the middle of the gap
+                a = (spots[t][0] + spots[t - 1][1]) / 2 if t else x0
+                b = (spots[t][1] + spots[t + 1][0]) / 2 if t + 1 < len(spots) else x1
+                at += [a + (b - a) * q / len(one) for q in range(len(one))]
         self.cut = [round(min(1, max(0, (v - x0) / (x1 - x0))), 3) for v in at[1:]]
-        return (canvas[:, ::-1] if arabic else canvas), up
+        if not arabic:
+            return canvas, up
+        out_img = canvas[:, ::-1]
+        if attached is not None:
+            diac_rng = random.Random(f"{self.steady} diac" if self.steady is not None else self.rng.randrange(2 ** 32))
+            old_w = out_img.shape[1]
+            out_img, up, pad_left, pad_right = self._apply_diacritics(out_img.copy(), up, x0, x1, spots, attached, size, diac_rng)
+            if pad_left or pad_right:
+                new_w = old_w + pad_left + pad_right
+                self.cut = [round(min(1, max(0, (v * old_w + pad_right) / new_w)), 3) for v in self.cut]
+        return out_img, up
 
-    def parts(self, atoms, size):
+    def parts(self, atoms, size, diacritics=False):
         """Draw every part of one word: [(image, baseline row)]. self.cuts then tells for every part where its letters
         begin, from 0 to 1 along the part, without the first one; None for a formula."""
-        out, bad, self.cuts = [], [], []
+        out, bad, self.cuts, self.eq_fracs = [], [], [], []
         for _, arabic, run in atoms:
             try:
-                out.append(formula.draw(self, run, size) if arabic == "formula" else self.run(arabic, run, size))
-                self.cuts.append(None if arabic == "formula" else self.cut)
+                if arabic == "formula":
+                    img, base, eq_frac = formula.draw_info(self, run, size)
+                    out.append((img, base))
+                    self.cuts.append(None)
+                    self.eq_fracs.append(eq_frac)
+                else:
+                    out.append(self.run(arabic, run, size, diacritics=diacritics))
+                    self.cuts.append(self.cut)
+                    self.eq_fracs.append(None)
             except MissingLetters as e:
                 bad += e.items
         if bad:
@@ -597,6 +776,157 @@ def leans(seed):
     return (np.clip(rows, -1.4, 1.4) / 1.4).tolist()
 
 
+def fatigue_factor(
+    page_index: int,
+    line_index: int,
+    lines_per_page: int,
+    total_lines: int | None = None,
+) -> float:
+    """Smooth monotonic progression from 0.0 at (0, 0).
+    When total_lines is None, plateaus at 1.0 around page 4 (page_index >= 3).
+    When total_lines is given, progresses relative to document length so 1-page and multi-page docs show natural fatigue."""
+    lpp = max(1, int(lines_per_page))
+    pos = max(0, int(page_index)) * lpp + max(0, int(line_index))
+    if pos <= 0:
+        return 0.0
+    if total_lines is not None:
+        tot = int(total_lines)
+        if tot <= 1:
+            return 0.0
+        span = max(5.0, min(float(tot - 1), 3.0 * lpp))
+        cap = min(1.0, 0.72 + 0.28 * min(1.0, tot / max(1.0, 1.5 * lpp)))
+        t = min(1.0, pos / span)
+        return float(cap * (t ** 0.85))
+    max_pos = max(1.0, 4.0 * lpp - 1.0)
+    t = min(1.0, pos / max_pos)
+    return float(t * t * (3.0 - 2.0 * t))
+
+
+def crossout_overlay(img: np.ndarray, pen: float, seed: int, way: int | None = None) -> np.ndarray:
+    """Strike the word in img (0..1 float ink) out, the way a hand does it in a hurry: never twice the same and never neat.
+    way: which kind of strike, chosen by the seed if None. The words of one crossed out phrase share it."""
+    h, w = img.shape[:2]
+    if h < 2 or w < 2:
+        return img.copy().astype(np.float32)
+    ys, xs = np.where(img > 0.08)
+    x0, x1, y0, y1 = (int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())) if len(ys) else (0, w - 1, 0, h - 1)
+    wide, high = max(4.0, x1 - x0 + 1.0), max(4.0, y1 - y0 + 1.0)
+    r = random.Random(int(seed))
+    kind = random.Random(int(seed if way is None else way)).choice(STRIKES)
+    sheet = drawing.Paper(w, h, max(1.0, float(pen) * r.uniform(.72, .95)), r, shake=1.7)
+    out = max(2.0, high * .12)  # how far the pen runs past the word
+
+    def at(x, y):
+        return float(np.clip(x, .5, max(.5, w - 1.5))), float(np.clip(y, .5, max(.5, h - 1.5)))
+
+    def across(y, tilt=.10, bow=.012):
+        """One quick line over the word: it starts early or late, leans and sags."""
+        a, b = x0 - out * r.uniform(-.5, 1), x1 + out * r.uniform(-.5, 1)
+        ya, yb = y + r.uniform(-tilt, tilt) * high, y + r.uniform(-tilt, tilt) * high
+        mid = r.uniform(.3, .7)
+        sheet.stroke([at(a, ya), at(a + (b - a) * mid, (ya + yb) / 2 + r.uniform(-.09, .09) * high), at(b, yb)], bow=bow, end=out * .4)
+
+    mass = np.cumsum(img[y0:y1 + 1].sum(1))
+    middle = float(np.searchsorted(mass, mass[-1] / 2)) if len(ys) else high / 2  # where most of the ink is: a tail or a tall letter does not count much
+
+    def level(lo=.36, hi=.64):
+        return y0 + min(max(middle + high * r.uniform(lo - .5, hi - .5), high * .15), high * .85)
+
+    def zigzag(low, top, step):
+        """Up and down without lifting the pen; every swing has its own height and width."""
+        x, down, pts = x0 - out * r.uniform(-.3, .8), r.random() < .5, []
+        while x < x1 + out * r.uniform(-.4, .8) and len(pts) < 60:
+            y = y0 + high * ((low if down else top) + r.uniform(-.15, .15))
+            pts.append(at(x, y))
+            x += step * r.uniform(.45, 1.6)
+            if r.random() < .12:  # the hand goes back a little
+                x -= step * r.uniform(.5, 1.1)
+            down = not down
+        if len(pts) > 1:
+            sheet.stroke(pts, bow=.004, end=out * .4)
+
+    if kind == "lines":
+        for _ in range(r.choice((2, 2, 3))):
+            across(level(.28, .74))
+    elif kind == "scribble":
+        zigzag(.86, .14, high * r.uniform(.17, .28))
+        if r.random() < .6:
+            across(level())
+    elif kind == "waves":
+        zigzag(.68, .32, high * r.uniform(.26, .42))
+        across(level())
+    elif kind == "loops":
+        turn, pts, step = r.uniform(0, 6), [], high * r.uniform(.020, .034)
+        ry, rx = high * r.uniform(.28, .40), high * r.uniform(.16, .26)
+        x = x0 + rx * .6
+        while x < max(x0 + rx, x1 - rx * .5) and len(pts) < 700:
+            grow = 1 + .22 * np.sin(x / high * 1.7 + turn)
+            pts.append(at(x + rx * np.cos(turn), (y0 + y1) / 2 + ry * grow * np.sin(turn)))
+            turn += r.uniform(.42, .66)
+            x += step * r.uniform(.4, 1.6)
+        if len(pts) > 1:
+            sheet.stroke(pts, bow=.001)
+    elif kind == "back":  # there and back again with the pen on the paper
+        ya, n = level(.3, .7), r.choice((3, 3, 4, 5))
+        sheet.stroke([at((x0 - out * r.uniform(-.8, .9)) if k % 2 == 0 else (x1 + out * r.uniform(-.8, .9)), ya + r.uniform(-.2, .2) * high)
+                      for k in range(n + 1)], bow=.012, end=out * .4)
+    elif kind == "cross":  # one large cross, sometimes gone over twice
+        for _ in range(r.choice((1, 1, 2))):
+            for a, b in ((.02, .98), (.98, .02)):
+                sheet.stroke([at(x0 - out * r.uniform(-.6, 1), y0 + high * (a + r.uniform(-.1, .1))),
+                              at(x1 + out * r.uniform(-.6, 1), y0 + high * (b + r.uniform(-.1, .1)))], bow=.012, end=out * .4)
+    elif kind == "blot":  # so many short strokes that little of the word is left
+        for _ in range(r.choice((2, 2, 3))):
+            zigzag(r.uniform(.78, .95), r.uniform(.05, .25), high * r.uniform(.09, .15))
+    elif kind == "mesh":  # slanted strokes one way, then the other
+        for turn in (1, -1):
+            x, step = x0 + high * r.uniform(0, .25), high * r.uniform(.30, .46)
+            while x < x1 + high * .1:
+                lean = turn * high * r.uniform(.22, .45)
+                sheet.stroke([at(x + lean / 2, y0 + high * r.uniform(-.02, .2)), at(x - lean / 2, y0 + high * r.uniform(.78, 1.02))], bow=.012, end=out * .4)
+                x += step * r.uniform(.6, 1.4)
+    elif kind == "rings":  # round and round over the whole word
+        cy, turn, pts, n = (y0 + y1) / 2, r.uniform(0, 6), [], r.uniform(2.2, 3.8)
+        side = 1 if r.random() < .5 else -1
+        while len(pts) < n * 14:
+            grow = r.uniform(.72, 1.02)
+            pts.append(at((x0 + x1) / 2 + (wide / 2 + out * .4) * grow * np.cos(turn), cy + high * .40 * grow * np.sin(turn) * side))
+            turn += 2 * np.pi / 14
+        sheet.stroke(pts, bow=.001)
+        if r.random() < .5:
+            across(level())
+    elif kind == "tail":  # one firm line that curls back at its end
+        y = level(.4, .6)
+        a, b = x0 - out * r.uniform(0, .9), x1 + out * r.uniform(.1, .9)
+        back = x1 - wide * r.uniform(.3, .75)
+        sheet.stroke([at(a, y + r.uniform(-.1, .1) * high), at((a + b) / 2, y + r.uniform(-.08, .08) * high), at(b, y - r.uniform(.02, .14) * high),
+                      at(b, y + r.uniform(.08, .22) * high), at(back, y + r.uniform(.10, .30) * high)], bow=.008)
+    elif kind == "waver":  # two slow waves that cross each other
+        for turn in (0, np.pi):
+            turn += r.uniform(-.5, .5)
+            long, tall_ = high * r.uniform(1.0, 1.7), high * r.uniform(.16, .30)
+            xs_ = np.linspace(x0 - out * r.uniform(-.4, .8), x1 + out * r.uniform(-.4, .8), max(6, int(wide / high * 9)))
+            sheet.stroke([at(x, (y0 + y1) / 2 + tall_ * np.sin(turn + (x - x0) / long * 2 * np.pi)) for x in xs_], bow=.002)
+    else:  # slashes
+        x, step = x0 + high * r.uniform(0, .2), high * r.uniform(.26, .42)
+        while x < x1 + high * .15:
+            lean, a, b = high * r.uniform(.22, .5), r.uniform(-.02, .22), r.uniform(.76, 1.04)
+            sheet.stroke([at(x + lean / 2, y0 + high * a), at(x - lean / 2, y0 + high * b)], bow=.012, end=out * .4)
+            x += step * r.uniform(.6, 1.5)
+        across(level())
+    return np.clip(np.maximum(img.astype(np.float32), sheet.ink()[:h, :w]), 0.0, 1.0).astype(np.float32)
+
+
+STRIKES = ("lines", "lines", "scribble", "scribble", "waves", "loops", "back", "slashes",
+           "cross", "blot", "mesh", "rings", "tail", "waver")
+
+
+def struck(img, base, pen, seed, way):
+    """A word that is crossed out, with room around it for the ends of the strike: (picture, baseline row)."""
+    room = max(3, int(img.shape[0] * .14))
+    return crossout_overlay(np.pad(img, room), pen, seed, way), base + room
+
+
 def matched(old, new):
     """Compare the words of a page before and after a change: (word -> the same word before, edited word -> what it was)."""
     a, b = [str(w) for w in old], [str(w) for w in new]
@@ -639,6 +969,14 @@ def photo(page, seed=1):
     return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
 
 
+def zoomed(img, base, k):
+    """A drawn part in another size of writing."""
+    if abs(k - 1) < 1e-4:
+        return img, base
+    h, w = (max(2, round(v * k)) for v in img.shape)
+    return np.clip(cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC), 0, 1), int(round(base * k))
+
+
 def join(parts, size):
     """Put the parts of a word side by side. Returns the image without empty rows, and its baseline row."""
     up = max(b for _, b in parts)
@@ -656,6 +994,12 @@ def join(parts, size):
 
 
 def paper(kind, W, H, gap, top, bottom):
+    tid = templates.parse_kind(kind)
+    if tid is not None:
+        _, bg = templates.load(tid)
+        if bg.size != (W, H):
+            bg = bg.resize((W, H), Image.LANCZOS)
+        return np.asarray(bg, dtype=np.float32)
     img = np.full((H, W, 3), 255, np.float32)
     if kind in ("lined", "grid"):
         for y in np.arange(top, H - bottom + 1, gap):
@@ -667,6 +1011,39 @@ def paper(kind, W, H, gap, top, bottom):
 
 
 SPACE = .9  # how wide a second space is, in letter heights
+BREAK_CHARS = set("/-_?&=.:" )
+
+
+def _split_long_text(text: str, char_widths: list[float], room: float) -> list[tuple[int, int]]:
+    """Split an overlong token into (start, end) character slices fitting within room.
+    Prefers natural break characters (/, -, _, ?, &, =, ., :), falling back to character breaks."""
+    n = len(text)
+    if n <= 1:
+        return [(0, n)]
+    slices: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        acc = 0.0
+        j = i
+        last_break = None
+        while j < n:
+            if j > i and acc + char_widths[j] > room:
+                break
+            acc += char_widths[j]
+            j += 1
+            if text[j - 1] in BREAK_CHARS and j < n:
+                last_break = j
+        if j == n:
+            slices.append((i, n))
+            break
+        if last_break is not None and last_break > i:
+            slices.append((i, last_break))
+            i = last_break
+        else:
+            end = max(i + 1, j)
+            slices.append((i, end))
+            i = end
+    return slices
 
 
 TOP, BOTTOM = 25, 18  # mm
@@ -675,15 +1052,26 @@ TOP, BOTTOM = 25, 18  # mm
 def measures(kind="white", page="a4", spacing_mm=None, size_mm=None, margin_mm=None):
     """Pixels: width and height of a page, between its rules, between lines of writing, height of the letters, margin."""
     mm = DPI / 25.4
+    tid = templates.parse_kind(kind)
+    if tid is not None:
+        meta = templates.load_meta(tid)
+        W, H = (int(float(v) * mm) for v in meta["page_mm"])
+        gap = float(meta["line_spacing_mm"]) * mm
+        step = gap
+        size = (size_mm * mm) if size_mm else step * .27
+        margin = float(meta["margins_mm"]["left"]) * mm
+        return W, H, gap, step, size, margin
     W, H = (int(v * mm) for v in PAGES[page])
     gap = (spacing_mm or (5 if kind == "grid" else 9)) * mm
     step = gap * (2 if kind == "grid" and not spacing_mm else 1)
     return W, H, gap, step, (size_mm * mm) if size_mm else step * .27, margin_mm * mm if margin_mm else W * .086
 
 
-def lines_on(H, step):
+def lines_on(H, step, top_px=None, bottom_px=None):
     mm = DPI / 25.4
-    return max(1, int((H - TOP * mm - BOTTOM * mm) // step) + 1)
+    t = TOP * mm if top_px is None else top_px
+    b = BOTTOM * mm if bottom_px is None else bottom_px
+    return max(1, int((H - t - b) // step) + 1)
 
 
 class Layout:
@@ -691,15 +1079,32 @@ class Layout:
 
     def __init__(self, hand, text, kind="white", page="a4", spacing_mm=None, size_mm=None, margin_mm=None,
                  align="auto", old=None, blanks=False, fresh=False, look=1, press=2, typing=False, rtl=False, drawings=lambda n: None, sizes=None, moved=None,
-                 tell=lambda what, done, total: None):
+                 tell=lambda what, done, total: None, diacritics: bool = False, fatigue: bool = False, pen_rules: dict | bool | None = None, measure=False):
         """old: the layout before a change, so that only changed words are drawn. fresh: draw all of them anyway.
         look: 0 tidy, 1 natural, 2 hurried. press: darker words and letters, 0 none to 3 strong.
         typing: the user writes on the page; an empty text is fine, and an edited word keeps its shapes as far as possible.
         rtl: where an empty page starts. drawings: gives the drawing with this number, or None, see drawing.py.
         sizes: {word number or drawing id: how many times larger than usual}; if None, words keep the size they had.
         moved: {drawing id: the id it had before the user changed it}, so that it keeps its size.
-        tell is called with what happens now, how much is done and how much there is."""
-        text = S.clean(text).rstrip()
+        tell is called with what happens now, how much is done and how much there is.
+        diacritics: when True, render Arabic diacritics (tashkeel) above and below letters.
+        fatigue: when True, progressively increase handwriting drift across multi-page documents.
+        measure: only count the pages, see fit_pages_report().
+        pen_rules: optional dict mapping heading/question/equation/body to {color, scale}, or True for DEFAULT_PEN_RULES."""
+        self.diacritics = bool(diacritics)
+        self.fatigue = bool(fatigue)
+        if pen_rules is True:
+            self.pen_rules = {k: dict(v) for k, v in DEFAULT_PEN_RULES.items()}
+        elif isinstance(pen_rules, dict) and pen_rules:
+            self.pen_rules = {k: dict(v) for k, v in pen_rules.items()}
+        else:
+            self.pen_rules = None
+        self.crossed: dict[int, int] = {}  # crossed out word -> the first word of its phrase
+        self.word_scale: dict[int, float] = {}
+        self.word_color_rgb: dict[int, tuple[int, int, int]] = {}
+        self.word_color_hex: dict[int, str] = {}
+        self.align_eq_x: dict[int, float] = {}
+        text = S.clean(text, keep_diacritics=self.diacritics).rstrip()
         if not text.strip() and not typing:
             raise ValueError("the text is empty")
         self.text = text
@@ -715,25 +1120,126 @@ class Layout:
         if kind != "white":  # a ruled line keeps the hand straight
             slope, bend = slope * .45, bend * .6
         W, H, gap, step, size, margin = self.W, self.H, self.gap, _, self.size, self.margin = measures(kind, page, spacing_mm, size_mm, margin_mm)
-        self.top, self.bottom = TOP * mm, BOTTOM * mm
-        room = W - 2 * margin
+        tid = templates.parse_kind(kind)
+        if tid is not None:
+            tpl_meta = templates.load_meta(tid)
+            self.margin_left = float(tpl_meta["margins_mm"]["left"]) * mm
+            self.margin_right = float(tpl_meta["margins_mm"]["right"]) * mm
+            self.top = max(float(tpl_meta["first_line_mm"]), float(tpl_meta["margins_mm"]["top"])) * mm
+            self.bottom = float(tpl_meta["margins_mm"]["bottom"]) * mm
+        else:
+            self.margin_left = self.margin_right = margin
+            self.top, self.bottom = TOP * mm, BOTTOM * mm
+        room = W - self.margin_left - self.margin_right
         r = hand.rng
 
         blocks, flat = [], []  # a line is (text, words, gaps, number of its first word); a table is a list of rows of lines
 
         def take(line):
-            words, gaps = S.split_words(line, True) if line.strip() else ([], [])
+            clean_line, crossed_set = S.parse_crossouts(line)
+            words, gaps = S.split_words(clean_line, True) if clean_line.strip() else ([], [])
+            base_idx = len(flat)
             flat.extend(words)
-            return line, words, gaps, len(flat) - len(words)
-        at, sides = [], []
-        for b in S.blocks(text, at):
+            for ci in sorted(crossed_set):
+                if ci < len(words):
+                    self.crossed[base_idx + ci] = self.crossed.get(base_idx + ci - 1, base_idx + ci)
+            return clean_line, words, gaps, base_idx
+        at, sides, block_meta = [], [], []
+        in_align, align_gid = False, 0
+        raw_blocks = S.blocks(text, at)
+        total_prose_blocks = 0
+        for rb in raw_blocks:
+            if isinstance(rb, list):
+                total_prose_blocks += 1
+            elif isinstance(rb, str):
+                if (
+                    S.ALIGN_START.fullmatch(rb)
+                    or S.ALIGN_END.fullmatch(rb)
+                    or S.NEW_PAGE.fullmatch(rb)
+                    or S.DRAWING.fullmatch(rb)
+                ):
+                    continue
+                _, s_tmp = S.parse_line_modifiers(rb)
+                _, s_tmp = S.side_of(s_tmp)
+                if s_tmp.strip():
+                    total_prose_blocks += 1
+        seen_nonempty_prose = False
+        for b in raw_blocks:
+            if isinstance(b, str) and S.ALIGN_START.fullmatch(b):
+                in_align = True
+                align_gid += 1
+                sides.append(None)
+                blocks.append("align_skip")
+                block_meta.append({})
+                continue
+            if isinstance(b, str) and S.ALIGN_END.fullmatch(b):
+                in_align = False
+                sides.append(None)
+                blocks.append("align_skip")
+                block_meta.append({})
+                continue
             new, pic = (isinstance(b, str) and sign.fullmatch(b) for sign in (S.NEW_PAGE, S.DRAWING))
-            side, b = S.side_of(b) if isinstance(b, str) else (None, b)
+            if isinstance(b, str):
+                mods, b = S.parse_line_modifiers(b)
+                side, b = S.side_of(b)
+            else:
+                mods, side = {"box": False}, None
             sides.append(side)
             if pic:  # one that is not there leaves its line empty
+                seen_nonempty_prose = True
                 blocks.append(int(pic[1]) if found[int(pic[1])] else take(""))
+                block_meta.append({})
                 continue
-            blocks.append(None if new else take(b) if isinstance(b, str) else [[take(c) for c in r] for r in b])
+            if isinstance(b, list):
+                seen_nonempty_prose = True
+                tspans, tcovered = S.table_spans(b)
+                rows_taken = [[take("" if (r_i, c_i) in tcovered else S.unescape_cell(c)) for c_i, c in enumerate(r)] for r_i, r in enumerate(b)]
+                blocks.append({"rows": rows_taken, "spans": tspans, "covered": tcovered})
+                block_meta.append({})
+            elif new:
+                blocks.append(None)
+                block_meta.append({})
+            else:
+                has_text = bool(b.strip())
+                is_first = has_text and (not seen_nonempty_prose) and (not in_align) and (total_prose_blocks > 1)
+                if has_text:
+                    seen_nonempty_prose = True
+                line_cls, b_clean = S.classify_line(b, side=side, is_first_nonempty=is_first)
+                item = take(b_clean)
+                r_rgb, r_hex = None, None
+                if self.pen_rules and line_cls in self.pen_rules:
+                    rule = self.pen_rules[line_cls]
+                    r_scale = float(rule.get("scale", 1.0))
+                    r_hex = rule.get("color") if isinstance(rule.get("color"), str) else None
+                    r_rgb = _parse_rgb(rule.get("color"))
+                    for w_idx in range(item[3], item[3] + len(item[1])):
+                        if abs(r_scale - 1.0) > 1e-3:
+                            self.word_scale[w_idx] = r_scale
+                        if r_rgb is not None:
+                            self.word_color_rgb[w_idx] = r_rgb
+                        if r_hex:
+                            self.word_color_hex[w_idx] = r_hex
+                if self.pen_rules and "equation" in self.pen_rules and line_cls in ("body", "question"):
+                    eq_rule = self.pen_rules["equation"]
+                    eq_scale = float(eq_rule.get("scale", 1.0))
+                    eq_hex = eq_rule.get("color") if isinstance(eq_rule.get("color"), str) else None
+                    eq_rgb = _parse_rgb(eq_rule.get("color"))
+                    for w_idx in range(item[3], item[3] + len(item[1])):
+                        w_atoms = flat[w_idx]
+                        if w_atoms and all(akind == "formula" for _, akind, _ in w_atoms):
+                            if abs(eq_scale - 1.0) > 1e-3:
+                                self.word_scale[w_idx] = eq_scale
+                            if eq_rgb is not None:
+                                self.word_color_rgb[w_idx] = eq_rgb
+                            if eq_hex:
+                                self.word_color_hex[w_idx] = eq_hex
+                blocks.append(item)
+                block_meta.append({
+                    "box": bool(mods.get("box")),
+                    "align_group": align_gid if in_align else None,
+                    "color_rgb": r_rgb,
+                    "color_hex": r_hex,
+                })
         lines = text.split("\n")
         self.lines = {}  # row on the page -> (line of the text, its first word there, whether it can go up)
         # word number -> its number in the old layout: for the words that did not change, and for edited ones
@@ -747,25 +1253,47 @@ class Layout:
         self.zoom = {str(k): min(6, max(.4, float(v))) for k, v in sizes.items() if abs(float(v) - 1) > .02}
         self.room, self.stand = room, dict(hand.stand)
         same = set()  # words that stay as they are
-        if self.was and not fresh and old.size == size and old.room == room:
+        if self.was and not fresh and old.size == size and old.room == room and getattr(old, "diacritics", False) == self.diacritics:
             other = {k for k in {**old.stand, **self.stand} if old.stand.get(k) != self.stand.get(k)}
             same = {n for n in self.was if not any(c in part for _, _, part in flat[n] for c in other)}
-        self.same, self.drawn, todo, made = same, [], len(flat) - len(same), 0
+        # In another size of writing the same letters are kept and only made smaller or larger, always from the size they were drawn in.
+        # So a text keeps its lines and pages when its size is tried out, and nothing has to be drawn again.
+        first = (getattr(old, "master", None) or {}) if old else {}
+        self.master = {n: first[k] for n, k in self.was.items() if n in same and k in first}
+        resized = {}
+        if self.was and not fresh and not same and getattr(old, "diacritics", False) == self.diacritics and getattr(old, "cuts", None):
+            other = {k for k in {**old.stand, **self.stand} if old.stand.get(k) != self.stand.get(k)}
+            for n, k in self.was.items():
+                drawn_in, parts = first.get(k) or (old.size, old.drawn[k])
+                if .5 <= size / drawn_in <= 1.5 and not any(c in part for _, _, part in flat[n] for c in other):
+                    resized[n] = k, drawn_in, parts
+        self.same, self.drawn, todo, made = same, [], len(flat) - len(same) - len(resized), 0
         # Every word has a mood of its own (size, slope, part of the ink) and keeps it when it or the text around it changes.
         moods = getattr(old, "mood", None) if old and old.hand is hand and not fresh else None
         self.mood = []
         self.cuts, cuts = [], getattr(old, "cuts", None)  # where the letters of every word are, see Hand.parts
+        self.eq_fracs, old_eq = [], getattr(old, "eq_fracs", None)
         for n, w in enumerate(flat):
-            k = self.was[n] if n in same else self.near.get(n)
+            k = self.was[n] if n in same or n in resized else self.near.get(n)
             self.mood.append(moods[k] if moods and k is not None else
                              (*(float(v) for v in np.clip(hand.noise.normal(size=2), -2, 2)), int(hand.noise.integers(988027))))
-            if n in same:
+            if n in same and (old_eq is not None or not any(kind == "formula" for _, kind, _ in w)):
                 self.drawn.append(old.drawn[self.was[n]])
                 self.cuts.append(cuts[self.was[n]] if cuts else None)
+                self.eq_fracs.append(old_eq[self.was[n]] if old_eq else [None] * len(w))
+                continue
+            if n in resized:
+                k, drawn_in, parts = resized[n]
+                self.master[n] = drawn_in, parts
+                self.drawn.append(self.kept([zoomed(i, b, size / drawn_in) for i, b in parts], room if any(kind == "formula" for _, kind, _ in w) else 1e9))
+                self.cuts.append(cuts[k])
+                self.eq_fracs.append(old_eq[k] if old_eq else [None] * len(w))
                 continue
             with hand.steadily(self.mood[n][2] if typing else None):
-                self.drawn.append(self.kept(hand.parts(w, size), room))
+                has_formula = any(kind == "formula" for _, kind, _ in w)
+                self.drawn.append(self.kept(hand.parts(w, size, diacritics=self.diacritics), room if has_formula else 1e9))
                 self.cuts.append(hand.cuts)
+                self.eq_fracs.append(list(hand.eq_fracs))
             made += 1
             tell("draw", made, todo)
         tell("place", 0, 0)
@@ -782,7 +1310,7 @@ class Layout:
             """Free lines that a formula or an enlarged word needs above and below its own."""
             if any(kind == "formula" for _, kind, _ in flat[at + k]):
                 up, down = up or .62, down or .34
-            elif self.zoom.get(str(at + k), 1) > 1:
+            elif self.zoom.get(str(at + k), 1) * self.word_scale.get(at + k, 1.0) > 1:
                 up, down = up or .95, down or .62  # a little into the next line, as other words
             else:
                 return 0, 0
@@ -790,54 +1318,96 @@ class Layout:
             k = self.scale(at + k)
             return (max(0, int(np.ceil((v * k - step * f) / step - .05))) for v, f in ((base, up), (img.shape[0] - base, down)))
 
-        def width(at, words, k):
-            return (sum(i.shape[1] for i, _ in self.drawn[at + k]) + (len(words[k]) - 1) * int(size * .16)) * self.scale(at + k)
+        def width(at, words, k, fat=0.0):
+            return (sum(i.shape[1] for i, _ in self.drawn[at + k]) + (len(words[k]) - 1) * int(size * .16)) * self.scale(at + k, fat)
 
-        def wrap(item, room, **roof):
-            """Break a line into rows: [(first word, the space before each word, free lines above, free lines below)]."""
+        per = lines_on(H, step, self.top, self.bottom)
+        self.per, self.step = per, step
+        est_lines = 0
+        non_skip_blocks = 0
+        for blk in blocks:
+            if blk == "align_skip":
+                continue
+            non_skip_blocks += 1
+            if blk is None:
+                est_lines += max(1, per // 2)
+            elif isinstance(blk, int):
+                est_lines += max(3, per // 3)
+            elif isinstance(blk, dict):
+                est_lines += max(1, len(blk["rows"]))
+            else:
+                _, b_words, _, b_at = blk
+                if not b_words:
+                    est_lines += 1
+                else:
+                    est_px = sum(
+                        sum(i.shape[1] for i, _ in self.drawn[b_at + k]) + size * 1.1
+                        for k in range(len(b_words))
+                    )
+                    est_lines += max(1, int(np.ceil(est_px / max(1.0, room))))
+        est_total_lines = max(1, non_skip_blocks, est_lines)
+
+        def wrap(item, room, start_line=0, **roof):
+            """Break a line into rows: [(first word, the space before each word, free lines above, free lines below, seg)]."""
             line, words, _, at = item
             out, cur, used, start = [], [], 0.0, 0
             typed = S.spaces(line)
             for k in range(len(words)):
+                est_row = start_line + len(out)
+                fat = fatigue_factor(est_row // per, est_row % per, per, total_lines=est_total_lines) if self.fatigue else 0.0
                 r.seed(self.mood[at + k][2] * 2)  # the gap belongs to the word, so typing elsewhere does not change it
-                wide, space = min(room, width(at, words, k)), hand.gap("word", .8, 1.8, 1.1) * size
-                if loose:
-                    space *= r.uniform(1 - loose, 1 + loose)
+                raw_wide = width(at, words, k, fat)
+                wide, space = min(room, raw_wide), hand.gap("word", .8, 1.8, 1.1) * size
+                loose_eff = loose + fat * .38
+                if loose_eff:
+                    space *= r.uniform(1 - loose_eff, 1 + loose_eff)
+                space = max(space, size * r.uniform(.92, 1.08))  # however loose the hand, two words never look like one
                 space *= 1 + (min(self.zoom.get(str(at + j), 1) for j in (max(0, k - 1), k)) - 1) * .6
                 if not k:  # spaces before the first word move it in
-                    space = min(typed[0] * size * SPACE, room - wide)
+                    space = min(typed[0] * size * SPACE, max(0.0, room - wide))
                 else:  # every space more than one makes the gap wider
                     space += (typed[k] - 1) * size * SPACE
+                if raw_wide > room and all(kind != "formula" for _, kind, _ in words[k]):
+                    full_text, char_widths = self._word_char_layout(at + k, fat)
+                    if len(full_text) > 1:
+                        slices = _split_long_text(full_text, char_widths, max(size, room))
+                        if len(slices) > 1:
+                            if cur:
+                                out.append((start, cur, None))
+                                cur, used, space = [], 0.0, 0
+                            for idx, seg in enumerate(slices):
+                                out.append((k, [space if idx == 0 else 0], seg))
+                            start = k + 1
+                            continue
                 if cur and used + space + wide > room:
-                    out.append((start, cur))
+                    out.append((start, cur, None))
                     cur, used, start, space = [], 0.0, k, 0
                 used += wide + space
                 cur.append(space)
-            out.append((start, cur))
-            free = [[tuple(tall(at, start + k, **roof)) for k in range(len(cur))] for start, cur in out]
-            return [(*o, *(max([v[q] for v in f] + [0]) for q in (0, 1))) for o, f in zip(out, free)]
+            if cur or not out:
+                out.append((start, cur, None))
+            free = [[tuple(tall(at, s + k, **roof)) for k in range(len(c))] for s, c, _ in out]
+            return [(s, c, *(max([v[q] for v in f] + [0]) for q in (0, 1)), seg) for (s, c, seg), f in zip(out, free)]
 
-        per = lines_on(H, step)
-        self.per, self.step = per, step
         self.rows = []  # every row of the page, also the empty ones, for the pen of the user: see places()
+        self.cells = {}  # word number -> the room of its rows, for words that go on in the next row
         self.words, self.tight = {}, {}  # tight: word number -> the width of its cell, for words wider than that
 
-        def write(item, start, spaces, here, side, left, right, row, table=None, exact=False):
+        def write(item, start, spaces, here, side, left, right, row, table=None, exact=False, seg=None):
             """Put one row of words between left and right. side is "left", "right" or "middle". exact: right at that side."""
+            if measure:
+                return
             line, words, gaps, at = item
-            chunks = [[]]  # parts of one word that sit together; a number is the space before that word
-            for spot in S.visual(words[start:start + len(spaces)], gaps, start, True):
-                if isinstance(spot, int):
-                    chunks += [spot, []]
-                elif chunks[-1] and chunks[-1][-1][0] != spot[0]:
-                    chunks.append([spot])
-                else:
-                    chunks[-1].append(spot)
+            fat = fatigue_factor(int(here // per), int(here % per), per, total_lines=est_total_lines) if self.fatigue else 0.0
+            lean_eff = lean + fat * .038
+            slope_eff = slope + fat * (.022 if kind != "white" else .036)
+            high_eff = high + fat * .085
+            bend_eff = bend + fat * .38
             made, count, lead = [], {}, spaces[0]
             lift, lifts = 0.0, []  # up or down, a little like the word before it
             for k in range(len(spaces)):
                 r.seed(self.mood[at + start + k][2] * 2 + 1)
-                lift = lift * .6 + r.gauss(0, size * high)
+                lift = lift * .6 + r.gauss(0, size * high_eff)
                 lifts.append(lift)
             own = int(here) % 600
             if at + start in same:
@@ -845,32 +1415,53 @@ class Layout:
             if table is None:
                 self.lean[at + start] = own
             lean_, edge, bow = [v[own] if table is None else 0 for v in rows]
-            for c in [c for c in chunks if c != []]:
-                if isinstance(c, int):
-                    made.append(float(spaces[c - start]))
-                    continue
-                if made and not isinstance(made[-1], float):
-                    made.append(size * .16)
-                w = c[0][0]
-                if width(at, words, w) > right - left:
-                    self.tight[at + w] = right - left
-                count[w] = count.get(w, 0) + 1
-                ks, was = [k for _, k in c], seen.get(f"{self.was[at + w]}.{count[w]}") if at + w in same else None
-                angle = round((self.mood[at + w][1] * lean + lean_ * slope) / .002) * .002
-                bent = self.scale(at + w), angle, self.tight.get(at + w), self.mood[at + w][2], press
-                if was and was["bend"] == bent and was["parts"] == ks:
-                    img, base = was["img"], was["base"]
-                else:
-                    img, base = self.laid(at + w, ks, angle)
-                text_ = "".join(words[w][k][2] for _, k in sorted(c))
-                made.append((f"{at + w}.{count[w]}", at + w, ks, text_, img, base, bent))
+            fat_key = round(fat, 3)
+            if seg is not None:
+                w = start
+                c0, c1 = seg
+                sliced_parts, text_ = self._slice_word(at + w, c0, c1)
+                angle = round((self.mood[at + w][1] * lean_eff + lean_ * slope_eff) / .002) * .002
+                is_crossed = self.strike(at + w)
+                bent = self.scale(at + w, fat), angle, seg, self.mood[at + w][2], press, fat_key, is_crossed
+                img, base = self.laid_parts(at + w, sliced_parts, angle, seed_offset=c0 * 104729, limit=right - left, fat=fat, crossed=is_crossed)
+                self.cells[at + w] = right - left
+                made.append((f"{at + w}.s{c0}", at + w, [0], text_, img, base, bent))
+            else:
+                chunks = [[]]  # parts of one word that sit together; a number is the space before that word
+                for spot in S.visual(words[start:start + len(spaces)], gaps, start, True):
+                    if isinstance(spot, int):
+                        chunks += [spot, []]
+                    elif chunks[-1] and chunks[-1][-1][0] != spot[0]:
+                        chunks.append([spot])
+                    else:
+                        chunks[-1].append(spot)
+                for c in [c for c in chunks if c != []]:
+                    if isinstance(c, int):
+                        made.append(float(spaces[c - start]))
+                        continue
+                    if made and not isinstance(made[-1], float):
+                        made.append(size * .16)
+                    w = c[0][0]
+                    if width(at, words, w, fat) > right - left:
+                        self.tight[at + w] = right - left
+                    count[w] = count.get(w, 0) + 1
+                    ks, was = [k for _, k in c], seen.get(f"{self.was[at + w]}.{count[w]}") if at + w in same else None
+                    angle = round((self.mood[at + w][1] * lean_eff + lean_ * slope_eff) / .002) * .002
+                    is_crossed = self.strike(at + w)
+                    bent = self.scale(at + w, fat), angle, self.tight.get(at + w), self.mood[at + w][2], press, fat_key, is_crossed
+                    if was and was["bend"] == bent and was["parts"] == ks:
+                        img, base = was["img"], was["base"]
+                    else:
+                        img, base = self.laid(at + w, ks, angle, fat=fat, crossed=is_crossed)
+                    text_ = "".join(words[w][k][2] for _, k in sorted(c))
+                    made.append((f"{at + w}.{count[w]}", at + w, ks, text_, img, base, bent))
             r.seed(f"{self.seed} {row if table is not None else own}")
             total = lead + sum(m if isinstance(m, float) else m[4].shape[1] for m in made)
             indent = 0 if table is not None or exact else r.uniform(0, 1) * min(size * .5, max(right - left - total, 0))
             if table is None and not exact:
                 indent = min(indent + (edge + 1) / 2 * edge_ * size, max(right - left - total, 0))
             x = (left + right - total) / 2 if side == "middle" else right - total - indent if side == "right" else left + indent + lead
-            tilt = r.uniform(-1, 1) * (.0012 if kind != "white" else .004)
+            tilt = r.uniform(-1, 1) * ((.0012 if kind != "white" else .004) * (1 + fat * 2.5))
             y0 = self.top + here % per * step - size * (.06 if kind != "white" else 0)
             for m in made:
                 if isinstance(m, float):
@@ -879,14 +1470,17 @@ class Layout:
                 i, word, ks, text_, img, base, bent = m
                 lift = lifts[word - at - start]
                 way = (x - left) / max(1, right - left)
-                bow_ = lean_ * slope * (x - left) + bow * bend * size * np.sin(np.pi * way) - (bent[1] - lean_ * slope) * img.shape[1] / 2
-                self.words[i] = dict(id=i, word=word, parts=ks, text=text_, img=img, base=base, page=int(here // per), row=row,
+                bow_ = lean_ * slope_eff * (x - left) + bow * bend_eff * size * np.sin(np.pi * way) - (bent[1] - lean_ * slope_eff) * img.shape[1] / 2
+                self.words[i] = dict(id=i, word=word, parts=ks, text=text_, img=img, base=base, page=int(here // per), row=row, line=here,
                                      table=table, rtl=S.goes_left(line), x=int(round(x)), bend=bent,
-                                     y=int(round(y0 + tilt * (x - left) + lift + (bow_ if look else 0))) - base)
+                                     color_rgb=self.word_color_rgb.get(word), color=self.word_color_hex.get(word),
+                                     y=int(round(y0 + tilt * (x - left) + lift + (bow_ if (look or fat > 0) else 0))) - base)
                 x += img.shape[1]
 
         def rule(table, page, x0, y0, x1, y1):
             """One line of a table, drawn along a ruler with the person's pen."""
+            if measure:
+                return
             ruled[table] = ruled.get(table, 0) + 1
             i, wide, high = f"t{table}.{ruled[table]}", round(x1 - x0), round(y1 - y0)
             bent, was = (self.seed, i, wide, high, size, press), seen.get(i)
@@ -904,75 +1498,207 @@ class Layout:
                                  table=table, rtl=False, x=int(round(x0 + x)), y=int(round(y0 + y)))
         ruled = {}
 
-        def grid(rows, n, table):
-            """Write a table under line n. Returns the last line it uses."""
+        def grid(rows, n, table, tspans, tcovered):
+            """Write a table under line n with colspan/rowspan support and internal border suppression.
+            Returns the last line it uses."""
             pad = size * .6
-            sides = [S.is_rtl(w) for row in rows for c in row for w in [S.hold(c[0])[0]] if any(ch.isalpha() for ch in w)]
+            nrows, ncols = len(rows), len(rows[0])
+            owner = {}
+            for (ar, ac), (rs, cs) in tspans.items():
+                for dr in range(rs):
+                    for dc in range(cs):
+                        if ar + dr < nrows and ac + dc < ncols:
+                            owner[(ar + dr, ac + dc)] = (ar, ac)
+            for rr in range(nrows):
+                for cc in range(ncols):
+                    owner.setdefault((rr, cc), (rr, cc))
+
+            sides = [S.is_rtl(w) for r_i, row in enumerate(rows) for c_i, c in enumerate(row)
+                     if (r_i, c_i) not in tcovered for w in [S.hold(c[0])[0]] if any(ch.isalpha() for ch in w)]
             rtl = bool(sides) and 2 * sum(sides) >= len(sides)  # the first column of a mostly Arabic table is on the right
-            cols = list(zip(*rows))
-            most, least = [], []  # width of every column without breaking lines, and with a break after every word
-            for col in cols:
-                one = [[width(at, words, k) for k in range(len(words))] for _, words, _, at in col]
-                more = [size * SPACE * (sum(S.spaces(c[0])) - len(c[1]) + 1) if c[1] else 0 for c in col]
-                most.append(max(sum(w) + 1.6 * size * max(0, len(w) - 1) + m for w, m in zip(one, more)) + 2 * pad + size * .3)
-                least.append(min(max([size] + [v for w in one for v in w]) + 2 * pad + size * .3, room / 2))
+
+            def cell_widths(item):
+                _, words, _, at = item
+                one = [width(at, words, k) for k in range(len(words))]
+                more = size * SPACE * (sum(S.spaces(item[0])) - len(words) + 1) if words else 0
+                c_most = sum(one) + 1.6 * size * max(0, len(one) - 1) + more + 2 * pad + size * .3
+                c_least = min(max([size] + one) + 2 * pad + size * .3, room / 2)
+                return c_most, c_least
+
+            base_min = size + 2 * pad + size * .3
+            most = [base_min] * ncols
+            least = [base_min] * ncols
+            for r_i in range(nrows):
+                for c_i in range(ncols):
+                    if (r_i, c_i) in tcovered:
+                        continue
+                    _, cspan = tspans.get((r_i, c_i), (1, 1))
+                    if cspan == 1:
+                        cm, cl = cell_widths(rows[r_i][c_i])
+                        most[c_i] = max(most[c_i], cm)
+                        least[c_i] = max(least[c_i], cl)
+            for (r_i, c_i), (_, cspan) in tspans.items():
+                if cspan > 1:
+                    cm, cl = cell_widths(rows[r_i][c_i])
+                    cur_m = sum(most[c_i:c_i + cspan])
+                    if cm > cur_m:
+                        add = (cm - cur_m) / cspan
+                        for cc in range(c_i, c_i + cspan):
+                            most[cc] += add
+                    cur_l = sum(least[c_i:c_i + cspan])
+                    if cl > cur_l:
+                        add = (cl - cur_l) / cspan
+                        for cc in range(c_i, c_i + cspan):
+                            least[cc] += add
+
             if sum(most) <= room:
                 k = max(1, min(1.5, .7 * room / sum(most)))
                 wide = [w * k for w in most]
             elif sum(least) < room:
-                wide, left, todo = [0] * len(most), room, len(most)
+                wide, left_w, todo = [0] * len(most), room, len(most)
                 for c in sorted(range(len(most)), key=lambda c: most[c]):  # narrow columns stay on one line
                     others = sum(least[d] for d in range(len(most)) if not wide[d] and d != c)
-                    wide[c] = min(most[c], max(least[c], min(left / todo, left - others)))
-                    left, todo = left - wide[c], todo - 1
+                    wide[c] = min(most[c], max(least[c], min(left_w / todo, left_w - others)))
+                    left_w, todo = left_w - wide[c], todo - 1
             else:
                 wide = [w * room / sum(least) for w in least]
-            edge = np.cumsum([(W - sum(wide)) / 2] + (wide[::-1] if rtl else wide))
-            spans = list(zip(edge, edge[1:]))[::-1 if rtl else 1]
+
+            edge = np.cumsum([self.margin_left + (room - sum(wide)) / 2] + (wide[::-1] if rtl else wide))
+            col_spans = list(zip(edge, edge[1:]))[::-1 if rtl else 1]
+
+            def span_x(c, cspan):
+                a1, b1 = col_spans[c]
+                a2, b2 = col_spans[c + cspan - 1]
+                return min(a1, a2), max(b1, b2)
+
             low = step * .34  # a border runs this far below the line the letters stand on
-            begin, page = None, None
-            made = [[wrap(c, b - a - 2 * pad, up=.6, down=.2) for c, (a, b) in zip(row, spans)] for row in rows]
-            highs = [max(sum(1 + f[2] + f[3] for f in fold) for fold in folds) for folds in made]
+            folds_map = {}
+            for r_i in range(nrows):
+                for c_i in range(ncols):
+                    if (r_i, c_i) in tcovered:
+                        continue
+                    _, cspan = tspans.get((r_i, c_i), (1, 1))
+                    a, b = span_x(c_i, cspan)
+                    folds_map[(r_i, c_i)] = wrap(rows[r_i][c_i], max(size, b - a - 2 * pad), up=.6, down=.2)
+
+            highs = [1] * nrows
+            for (r_i, c_i), fold in folds_map.items():
+                rspan, _ = tspans.get((r_i, c_i), (1, 1))
+                need = sum(1 + f[2] + f[3] for f in fold)
+                if rspan == 1:
+                    highs[r_i] = max(highs[r_i], need)
+            for (r_i, c_i), fold in sorted(folds_map.items(), key=lambda kv: kv[0][0] + tspans.get(kv[0], (1, 1))[0]):
+                rspan, _ = tspans.get((r_i, c_i), (1, 1))
+                if rspan > 1:
+                    need = sum(1 + f[2] + f[3] for f in fold)
+                    avail = sum(highs[r_i:r_i + rspan])
+                    if need > avail:
+                        highs[r_i + rspan - 1] += need - avail
+
             if sum(highs) <= per < (n + 1) % per + sum(highs):  # a table that fits on one page is not split
                 n += per - (n + 1) % per
 
-            def close(last):
-                for x in edge:
-                    rule(table, page, x, self.top + begin % per * step - step + low, x, self.top + last % per * step + low)
-            for q, (row, folds, high) in enumerate(zip(rows, made, highs)):
+            # Assign line ranges and pages to every row first
+            row_top, row_bot, row_page = [0] * nrows, [0] * nrows, [0] * nrows
+            page_groups: list[tuple[int, int, int]] = []  # (page, q_start, q_end)
+            cur_page, g_start = None, 0
+            for q in range(nrows):
+                high = highs[q]
                 over = (n + 1) % per + high > per and (n + 1) % per
-                if begin is not None and (over or (n + 1) // per != page):  # the table goes on on the next page
-                    close(n)
-                    begin = None
                 if over:
                     n += per - (n + 1) % per
-                if begin is None:
-                    begin, page = n + 1, (n + 1) // per
-                    y = self.top + begin % per * step - step + low
-                    rule(table, page, edge[0], y, edge[-1], y)
-                for c, (item, fold, (a, b)) in enumerate(zip(row, folds, spans)):
-                    spare = high - sum(1 + f[2] + f[3] for f in fold)  # short cells sit in the middle of a high row
-                    here = n + (spare / 2 if kind == "white" else spare // 2)
-                    for start, spaces, above, below in fold:
+                p = (n + 1) // per
+                if cur_page is not None and p != cur_page:
+                    page_groups.append((cur_page, g_start, q - 1))
+                    g_start = q
+                cur_page = p
+                row_top[q], row_bot[q], row_page[q] = n + 1, n + high, p
+                n += high
+            if cur_page is not None:
+                page_groups.append((cur_page, g_start, nrows - 1))
+
+            def y_top_of(q):
+                return self.top + row_top[q] % per * step - step + low
+
+            def y_bot_of(q):
+                return self.top + row_bot[q] % per * step + low
+
+            def log_col(v):
+                return (ncols - 1 - v) if rtl else v
+
+            # Draw borders per page group, suppressing internal lines inside merged rectangles
+            for p, q_start, q_end in page_groups:
+                # Top outer border
+                yt = y_top_of(q_start)
+                rule(table, p, edge[0], yt, edge[-1], yt)
+                # Horizontal borders below each row q in q_start..q_end
+                for q in range(q_start, q_end + 1):
+                    yb = y_bot_of(q)
+                    if q == q_end:
+                        rule(table, p, edge[0], yb, edge[-1], yb)
+                    else:
+                        v = 0
+                        while v < ncols:
+                            if owner[(q, log_col(v))] != owner[(q + 1, log_col(v))]:
+                                v0 = v
+                                while v < ncols and owner[(q, log_col(v))] != owner[(q + 1, log_col(v))]:
+                                    v += 1
+                                rule(table, p, edge[v0], yb, edge[v], yb)
+                            else:
+                                v += 1
+                # Vertical borders for each visual grid line vx in 0..ncols
+                for vx in range(ncols + 1):
+                    x = edge[vx]
+                    if vx == 0 or vx == ncols:
+                        rule(table, p, x, y_top_of(q_start), x, y_bot_of(q_end))
+                    else:
+                        c_l, c_r = log_col(vx - 1), log_col(vx)
+                        q = q_start
+                        while q <= q_end:
+                            if owner[(q, c_l)] != owner[(q, c_r)]:
+                                qa = q
+                                while q <= q_end and owner[(q, c_l)] != owner[(q, c_r)]:
+                                    q += 1
+                                rule(table, p, x, y_top_of(qa), x, y_bot_of(q - 1))
+                            else:
+                                q += 1
+
+            # Place anchor cell contents
+            for q in range(nrows):
+                for c in range(ncols):
+                    if (q, c) in tcovered:
+                        continue
+                    rspan, cspan = tspans.get((q, c), (1, 1))
+                    item = rows[q][c]
+                    fold = folds_map[(q, c)]
+                    a, b = span_x(c, cspan)
+                    q_end = q
+                    while q_end + 1 < min(nrows, q + rspan) and row_page[q_end + 1] == row_page[q]:
+                        q_end += 1
+                    span_high = row_bot[q_end] - row_top[q] + 1
+                    need = sum(1 + f[2] + f[3] for f in fold)
+                    spare = max(0, span_high - need)
+                    here = (row_top[q] - 1) + (spare / 2 if kind == "white" else spare // 2)
+                    for start, spaces, above, below, seg in fold:
                         here += 1 + above
-                        self.rows.append(dict(key=f"t{table}.{q}.{c}", at=here, top=n + 1, end=n + high, line=(q, c), first=item[3] + start,
-                                              start=start, count=len(spaces), left=a + pad, right=b - pad, rtl=S.goes_left(item[0]) if item[0] else rtl,
-                                              side="middle" if len(fold) == 1 else None))
+                        self.rows.append(dict(key=f"t{table}.{q}.{c}", at=here, top=row_top[q], end=row_bot[q_end], line=(q, c),
+                                              first=item[3] + start, start=start, count=len(spaces), left=a + pad, right=b - pad,
+                                              rtl=S.goes_left(item[0]) if item[0] else rtl, side="middle" if len(fold) == 1 else None))
                         if spaces:
                             side = "middle" if len(fold) == 1 else "right" if S.goes_left(item[0]) else "left"
-                            write(item, start, spaces, here, side, a + pad, b - pad, f"t{table}.{q}.{c}", table)
+                            write(item, start, spaces, here, side, a + pad, b - pad, f"t{table}.{q}.{c}", table, seg=seg)
                         here += below
-                n += high
-                y = self.top + n % per * step + low
-                rule(table, page, edge[0], y, edge[-1], y)
-            close(n)
             return n
 
         # drawings: every shape, line and label is a word of its own, see drawing.py
         self.pics, count = {}, {}
 
         n, tables = -1, 0
-        for block, at, own in zip(blocks, at, sides):
+        align_rows: dict[int, list[int]] = {}
+        boxed_lines: list[tuple[list[int], tuple[int, int, int] | None, str | None]] = []
+        for block, at, own, meta in zip(blocks, at, sides, block_meta):
+            if block == "align_skip":
+                continue
             up = at > 0 and (not lines[at - 1].strip() or bool(S.NEW_PAGE.fullmatch(lines[at - 1])))
             if block is None:
                 n += -(n + 1) % per
@@ -989,20 +1715,20 @@ class Layout:
                     n += -(n + 1) % per
                 y = self.top + (n + 1) % per * step - step + low + step * .15  # not in the middle: the rest stays in place when a part is moved down
                 self.lines[n + deep] = at, 0, up
-                x = (W - w) / 2
+                x = self.margin_left + (room - w) / 2
                 for p in pic["parts"]:
                     self.words[f"{i}.{p['id']}"] = dict(id=f"{i}.{p['id']}", word=None, parts=[], text="", bend=p["n"], img=p["img"], base=p["img"].shape[0],
                                                         page=(n + 1) // per, row=n + deep, table=None, rtl=False, x=int(round(x + p["x"])),
                                                         y=int(round(y + p["y"])), drawing=i, kind=p["kind"])
                 self.pics[i] = dict(n=block, k=pic["k"], frame=pic["frame"], x=x, y=y, page=(n + 1) // per, room=((per - .3) * step * .94) / pic["k"], data=found[block])
                 self.rows.append(dict(key=n + deep, at=n + deep, top=n + 1, end=n + deep, line=at, cell=None, last=at, first=0, start=0, count=0,
-                                      left=margin, right=W - margin, rtl=rtl, side=None, spot=None, held=True))
+                                      left=self.margin_left, right=W - self.margin_right, rtl=rtl, side=None, spot=None, held=True))
                 n += deep
                 continue
-            if isinstance(block, list):
+            if isinstance(block, dict):
                 self.lines[f"t{tables}"] = at, 0, up
                 begin = len(self.rows)
-                n, tables = grid(block, n, tables), tables + 1
+                n, tables = grid(block["rows"], n, tables, block["spans"], block["covered"]), tables + 1
                 marks = [k for k in range(at, len(lines)) if not re.fullmatch(r"[\s|:-]*-[\s|:-]*", lines[k])]
                 last = at
                 while last + 1 < len(lines) and re.fullmatch(r"\s*\|.*\|\s*", lines[last + 1]):
@@ -1012,16 +1738,23 @@ class Layout:
                     one.update(line=marks[q], cell=c, last=last)
                 continue
             line = block[0]
-            left, right = margin, W - margin
+            left, right = self.margin_left, W - self.margin_right
             if line.strip():
                 rtl = S.goes_left(line)
-            spot = margin + room * own / 100 if isinstance(own, int) else None  # [at 40]: the words start here
+            spot = self.margin_left + room * own / 100 if isinstance(own, int) else None  # [at 40]: the words start here
             if spot is not None:
                 left, right = (left, max(spot, left + room * .15)) if rtl else (min(spot, right - room * .15), right)
                 own = None
             side = own or ("middle" if re.fullmatch(r"\s*(\$\$.+\$\$|\\\[.+\\\])\s*", line)
                     else align if align != "auto" else "right" if rtl else "left")
-            for start, spaces, above, below in wrap(block, right - left):
+            block_row_keys: list[int] = []
+            folds = wrap(block, right - left, start_line=n + 1)
+            if meta.get("box"):  # a free line between the frame and the text next to it
+                if n >= 0 and (n + 1) % per and at and lines[at - 1].strip() and not S.parse_line_modifiers(lines[at - 1])[0]["box"]:
+                    folds[0] = (*folds[0][:2], max(1, folds[0][2]), *folds[0][3:])
+                if at + 1 < len(lines) and lines[at + 1].strip():
+                    folds[-1] = (*folds[-1][:3], max(1, folds[-1][3]), folds[-1][4])
+            for start, spaces, above, below, seg in folds:
                 n += 1 + above
                 if above + below and n % per + below >= per:  # a tall formula does not hang over the edge
                     n += per - n % per + above
@@ -1029,16 +1762,174 @@ class Layout:
                                       count=len(spaces), left=left, right=right, rtl=rtl, side=side, spot=spot))
                 if spaces:
                     self.lines[n] = at, start, up and not start
-                    write(block, start, spaces, n, side, left, right, n, exact=spot is not None)
+                    write(block, start, spaces, n, side, left, right, n, exact=spot is not None, seg=seg)
+                    block_row_keys.append(n)
                 n += below
+            if block_row_keys:
+                if meta.get("align_group") is not None:
+                    align_rows.setdefault(meta["align_group"], []).extend(block_row_keys)
+                if meta.get("box"):
+                    boxed_lines.append((block_row_keys, meta.get("color_rgb"), meta.get("color_hex")))
+
+        # Align '=' vertically within each [align]...[/align] block
+        for _, rkeys in align_rows.items():
+            entries = []
+            for rk in rkeys:
+                ws = sorted([w for w in self.words.values() if w["row"] == rk and w["word"] is not None], key=lambda q: q["x"])
+                if not ws:
+                    continue
+                eq_x = self._row_equals_x(ws)
+                if eq_x is not None:
+                    min_x = min(w["x"] for w in ws)
+                    max_x = max(w["x"] + w["img"].shape[1] for w in ws)
+                    entries.append((rk, ws, eq_x, min_x, max_x))
+            if not entries:
+                continue
+            lo = max(self.margin_left + (eq_x - min_x) for _, _, eq_x, min_x, _ in entries)
+            hi = min((W - self.margin_right) - (max_x - eq_x) for _, _, eq_x, _, max_x in entries)
+            target_x = max(eq_x for _, _, eq_x, _, _ in entries)
+            if lo <= hi:
+                target_x = min(hi, max(lo, target_x))
+            for rk, ws, eq_x, min_x, max_x in entries:
+                dx = int(round(target_x - eq_x))
+                if min_x + dx < self.margin_left:
+                    dx = int(round(self.margin_left - min_x))
+                if max_x + dx > W - self.margin_right:
+                    dx = int(round(W - self.margin_right - max_x))
+                for w in ws:
+                    w["x"] += dx
+                self.align_eq_x[rk] = eq_x + dx
+
+        self.settle(step, size)
+
+        # Draw organic hand-sketched answer boxes around [box]-prefixed lines
+        for rkeys, c_rgb, c_hex in boxed_lines:
+            by_page: dict[int, list[dict]] = {}
+            for w in self.words.values():
+                if w["row"] in rkeys and w["word"] is not None:
+                    by_page.setdefault(w["page"], []).append(w)
+            for page_idx, ws in by_page.items():
+                x0 = min(w["x"] for w in ws)
+                y0 = min(w["y"] for w in ws)
+                x1 = max(w["x"] + w["img"].shape[1] for w in ws)
+                y1 = max(w["y"] + w["img"].shape[0] for w in ws)
+                pad = max(6.0, 0.25 * size)
+                pen_px = max(1.2, hand.pen * size)
+                sp = max(6, int(round(pen_px * 2.5)))
+                rx0 = max(sp, int(round(x0 - pad)))
+                ry0 = max(sp, int(round(y0 - pad)))
+                rx1 = min(W - sp, int(round(x1 + pad)))
+                ry1 = min(H - sp, int(round(y1 + pad)))
+                cx0, cy0 = rx0 - sp, ry0 - sp
+                cw, ch = max(4, (rx1 - rx0) + 2 * sp), max(4, (ry1 - ry0) + 2 * sp)
+                bid = f"b{rkeys[0]}.{page_idx + 1}"
+                bseed = zlib.crc32(f"{self.seed} {bid}".encode())
+                brng = random.Random(bseed)
+                sheet = drawing.Paper(cw, ch, pen_px, brng, shake=0.95)
+                j = lambda: brng.uniform(-pen_px * 0.35, pen_px * 0.35)
+                lx, ty, rx, by = float(sp), float(sp), float(cw - sp), float(ch - sp)
+                sheet.stroke([(lx + j(), ty + j()), (rx + j(), ty + j())], bow=0.008, end=pen_px * 0.45)
+                sheet.stroke([(rx + j(), ty + j()), (rx + j(), by + j())], bow=0.008, end=pen_px * 0.45)
+                sheet.stroke([(rx + j(), by + j()), (lx + j(), by + j())], bow=0.008, end=pen_px * 0.45)
+                sheet.stroke([(lx + j(), by + j()), (lx + j(), ty + j())], bow=0.008, end=pen_px * 0.45)
+                bimg = inked(sheet.ink()[:ch, :cw], bseed, size, pen_px, PRESS[press])
+                self.words[bid] = dict(
+                    id=bid, word=None, parts=[], text="",
+                    bend=(self.seed, bid, cw, ch, size, press, c_hex),
+                    img=bimg, base=0, page=page_idx, row=rkeys[0], table=None, rtl=False,
+                    x=cx0, y=cy0, color_rgb=c_rgb, color=c_hex,
+                )
+
         self.pages = max(0, n) // per + 1
         self.end = n, rtl
         r.setstate(after)
 
+    def settle(self, step, size):
+        """Keep the lines apart: every line follows the slope of the one above it, and no word lies on a word of that line.
+        Only the lower line moves, so that a change does not move what is above it."""
+        columns = {}
+        for w in self.words.values():
+            if w["word"] is not None:
+                columns.setdefault((w["page"], w["row"] if w["table"] is not None else None), {}).setdefault(w["line"], []).append(w)
+        for lines in columns.values():
+            above = None  # number of the line, its words, where they are, how far each is from the line it should stand on
+            for n in sorted(lines):
+                ws = sorted(lines[n], key=lambda w: w["x"])
+                stand = self.top + n % self.per * step - size * (.06 if self.kind != "white" else 0)
+                xs = [w["x"] + w["img"].shape[1] / 2 for w in ws]
+                off = [w["y"] + w["base"] - stand for w in ws]
+                if above and n - above[0] < 3:
+                    far = step * .09 * (n - above[0])
+                    off = [min(max(v, o - far), o + far) for v, o in zip(off, np.interp(xs, above[2], above[3]))]
+                    for w, v in zip(ws, off):
+                        w["y"] = int(round(stand + v)) - w["base"]
+                    down = [self.clear(w, above[1], int(step * .22)) for w in ws]
+                    for k, w in enumerate(ws):  # the words beside it go along a little, so that none jumps out of its line
+                        d = max(down[k], *(int(down[j] * .5) for j in (k - 1, k + 1) if 0 <= j < len(ws)), 0)
+                        w["y"] += d
+                        off[k] += d
+                above = n, ws, xs, off
+
+    @staticmethod
+    def clear(w, others, most):
+        """How many pixels a word has to go down until its ink is free of these words, at most so many."""
+        img, x, y = w["img"], w["x"], w["y"]
+        near = []
+        for o in others:
+            a, b = max(x, o["x"]), min(x + img.shape[1], o["x"] + o["img"].shape[1])
+            if a < b and o["y"] + o["img"].shape[0] > y - 2:
+                near.append((img[:, a - x:b - x] > .2, o["img"][:, a - o["x"]:b - o["x"]] > .2, o["y"]))
+        need = 0
+        for mine, its, top in near:
+            # in every column: the lowest ink of the word above, and the highest of this one
+            both = mine.any(0) & its.any(0)
+            if both.any():
+                low = top + its.shape[0] - 1 - its[::-1].argmax(0)
+                need = max(need, int((low - (y + mine.argmax(0)))[both].max()) + 3)
+        if need <= most:
+            return max(0, need)
+
+        def touch(d):
+            n = 0
+            for mine, its, top in near:
+                a, b = max(y + d, top), min(y + d + mine.shape[0], top + its.shape[0])
+                if a < b:
+                    n += int((mine[a - y - d:b - y - d] & its[a - top:b - top]).sum())
+            return n
+        return min(range(0, most + 1, 2), key=lambda d: (touch(d), d))
+
+    def _row_equals_x(self, ws: list[dict]) -> float | None:
+        """Locate the horizontal x-coordinate of the first '=' glyph across the placed words of a row."""
+        gap_px = max(1, int(self.size * .16))
+        for w in ws:
+            w_idx = w["word"]
+            if w_idx is None:
+                continue
+            parts = w["parts"]
+            drawn = self.drawn[w_idx]
+            fracs = self.eq_fracs[w_idx] if w_idx < len(self.eq_fracs) else None
+            # Check formula parts first using exact recorded eq_frac
+            if fracs:
+                total_raw = sum(drawn[k][0].shape[1] for k in parts) + max(0, len(parts) - 1) * gap_px
+                offset = 0.0
+                for p_i, k in enumerate(parts):
+                    pw = drawn[k][0].shape[1]
+                    if k < len(fracs) and fracs[k] is not None:
+                        part_frac = (offset + fracs[k] * pw) / max(1.0, total_raw)
+                        return float(w["x"] + part_frac * w["img"].shape[1])
+                    offset += pw + gap_px
+            # Fallback: plain text '=' inside a non-formula word
+            txt = w["text"]
+            if "=" in txt:
+                idx = txt.index("=")
+                frac = (idx + 0.5) / max(1, len(txt))
+                return float(w["x"] + frac * w["img"].shape[1])
+        return None
+
     def places(self, raw):
         """Where the pen can stand on the page: every row with its places in the text the user typed, and where the parts
         of the words are in that text (self.spots). The places count as in the browser."""
-        text, at = S.origin(raw)
+        text, at = S.origin(raw, keep_diacritics=self.diacritics)
         self.spots = {}
         if text.rstrip() != self.text:
             return []
@@ -1052,8 +1943,8 @@ class Layout:
         more, (n, rtl) = [], self.end
         for k in range(self.text.count("\n") + 1, len(lines)):  # empty lines at the end, which the layout leaves out
             n += 1
-            more.append(dict(key=n, at=n, top=n, end=n, line=k, cell=None, last=k, first=0, start=0, count=0, left=self.margin,
-                             right=self.W - self.margin, rtl=rtl, side=None, spot=None))
+            more.append(dict(key=n, at=n, top=n, end=n, line=k, cell=None, last=k, first=0, start=0, count=0, left=self.margin_left,
+                             right=self.W - self.margin_right, rtl=rtl, side=None, spot=None))
         for r in self.rows + more:
             a, z, words = S.stands(lines[r["line"]], r["cell"])
             if a is None:
@@ -1102,14 +1993,98 @@ class Layout:
         if thick or dark:
             img, pad = weigh(img, thick, dark, self.hand.pen * self.size)
             x, y = x - pad, y - pad
-        return x, y, img, own, w["page"] + far, 1 - .1 * max(0, dark)
+        return x, y, img, own or w.get("color_rgb"), w["page"] + far, 1 - .1 * max(0, dark)
 
-    def scale(self, n):
-        return (1 + self.mood[n][0] / 2 * self.big * 1.5) * self.zoom.get(str(n), 1)
+    def strike(self, n):
+        """How a word is crossed out, as a number; 0 if it is not."""
+        return self.mood[self.crossed[n]][2] + 1 if n in self.crossed else 0
 
-    def laid(self, n, ks, angle):
+    def scale(self, n, fat: float = 0.0):
+        eff_big = self.big + fat * .11
+        return (1 + self.mood[n][0] / 2 * eff_big * 1.5) * (1 + .055 * fat) * self.zoom.get(str(n), 1) * self.word_scale.get(n, 1.0)
+
+    def _word_char_layout(self, word_idx: int, fat: float = 0.0) -> tuple[str, list[float]]:
+        """Return (concatenated_text, per_char_scaled_widths) for a non-formula word."""
+        k = self.scale(word_idx, fat)
+        parts_meta = self.flat[word_idx]
+        drawn_parts = self.drawn[word_idx]
+        cuts_parts = self.cuts[word_idx]
+        text_out: list[str] = []
+        widths_out: list[float] = []
+        for p_idx, (_, _, run) in enumerate(parts_meta):
+            img, _ = drawn_parts[p_idx]
+            w_px = img.shape[1] * k
+            cuts = cuts_parts[p_idx] if cuts_parts and p_idx < len(cuts_parts) else None
+            if cuts is not None and len(cuts) == len(run) - 1:
+                bounds = [0.0] + list(cuts) + [1.0]
+            else:
+                bounds = [i / max(1, len(run)) for i in range(len(run) + 1)]
+            for i, ch in enumerate(run):
+                text_out.append(ch)
+                widths_out.append(max(1.0, (bounds[i + 1] - bounds[i]) * w_px))
+        return "".join(text_out), widths_out
+
+    def _slice_word(self, word_idx: int, c0: int, c1: int) -> tuple[list[tuple[np.ndarray, int]], str]:
+        """Slice drawn parts of word_idx for character range [c0:c1]."""
+        parts_meta = self.flat[word_idx]
+        drawn_parts = self.drawn[word_idx]
+        cuts_parts = self.cuts[word_idx]
+        sliced: list[tuple[np.ndarray, int]] = []
+        sub_text: list[str] = []
+        offset = 0
+        for p_idx, (_, ar, run) in enumerate(parts_meta):
+            p_len = len(run)
+            lo = max(0, c0 - offset)
+            hi = min(p_len, c1 - offset)
+            offset += p_len
+            if hi <= lo:
+                continue
+            sub_text.append(run[lo:hi])
+            img, base = drawn_parts[p_idx]
+            W = img.shape[1]
+            cuts = cuts_parts[p_idx] if cuts_parts and p_idx < len(cuts_parts) else None
+            if cuts is not None and len(cuts) == p_len - 1:
+                bounds = [0.0] + list(cuts) + [1.0]
+            else:
+                bounds = [i / max(1, p_len) for i in range(p_len + 1)]
+            if ar:
+                x0 = int(round((1.0 - bounds[hi]) * W))
+                x1 = int(round((1.0 - bounds[lo]) * W))
+            else:
+                x0 = int(round(bounds[lo] * W))
+                x1 = int(round(bounds[hi] * W))
+            x0 = max(0, min(W - 1, x0))
+            x1 = max(x0 + 1, min(W, x1))
+            sliced.append((img[:, x0:x1].copy(), base))
+        return sliced, "".join(sub_text)
+
+    def laid_parts(self, n, parts, angle, seed_offset=0, limit=None, fat: float = 0.0, crossed: int = 0):
+        """Lay out explicit parts (used for long-word wrapped slices) with scale, slope, and ink."""
+        k, zoom = self.scale(n, fat), self.zoom.get(str(n), 1)
+        if limit is not None and sum(i.shape[1] for i, _ in parts) * k > limit:
+            parts = self.fit(parts, limit / k)
+        img, base = join(parts, self.size)
+        if k != 1 or angle:
+            (h, w), drop = img.shape, angle * img.shape[1] * k
+            up = int(np.ceil(max(0, -drop)))
+            img = cv2.warpAffine(img, np.float32([[k, 0, 0], [angle * k, k, up]]),
+                                 (max(1, round(w * k)), int(np.ceil(h * k + abs(drop))) + 1), flags=cv2.INTER_LINEAR)
+            base = int(round(base * k)) + up
+        if zoom > 1:
+            img = np.clip((img - .5) * min(zoom, 3) ** .8 + .5 - .12 * min(1, zoom - 1), 0, 1)
+        elif zoom < 1:
+            img = np.clip(img * zoom ** -.5, 0, 1)
+        pen_px = self.hand.pen * self.size * zoom ** .8
+        img = inked(img, self.mood[n][2] + seed_offset, self.size * zoom, pen_px, PRESS[self.press] * (1 + fat * .2))
+        if fat > 0:
+            img = np.clip(img * (1.0 - .24 * fat), 0.0, 1.0)
+        if crossed:
+            img, base = struck(img, base, pen_px, self.mood[n][2] + seed_offset + 7919, crossed)
+        return img, base
+
+    def laid(self, n, ks, angle, fat: float = 0.0, crossed: int = 0):
         """These parts of a word as they lie on the page: in their size, along the slope of the line, in ink."""
-        k, parts, zoom = self.scale(n), self.drawn[n], self.zoom.get(str(n), 1)
+        k, parts, zoom = self.scale(n, fat), self.drawn[n], self.zoom.get(str(n), 1)
         if n in self.tight:
             parts = self.fit(parts, self.tight[n] / k)
         img, base = join([parts[i] for i in ks], self.size)
@@ -1123,7 +2098,13 @@ class Layout:
             img = np.clip((img - .5) * min(zoom, 3) ** .8 + .5 - .12 * min(1, zoom - 1), 0, 1)
         elif zoom < 1:
             img = np.clip(img * zoom ** -.5, 0, 1)
-        return inked(img, self.mood[n][2] + ks[0] * 104729, self.size * zoom, self.hand.pen * self.size * zoom ** .8, PRESS[self.press]), base
+        pen_px = self.hand.pen * self.size * zoom ** .8
+        img = inked(img, self.mood[n][2] + ks[0] * 104729, self.size * zoom, pen_px, PRESS[self.press] * (1 + fat * .2))
+        if fat > 0:
+            img = np.clip(img * (1.0 - .24 * fat), 0.0, 1.0)
+        if crossed:
+            img, base = struck(img, base, pen_px, self.mood[n][2] + ks[0] * 104729 + 7919, crossed)
+        return img, base
 
     @classmethod
     def kept(cls, parts, room):
@@ -1138,22 +2119,36 @@ class Layout:
         return [(cv2.resize(i, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), int(b * k)) for i, b in parts]
 
     def again(self, i):
-        """Draw one word with other letter shapes, in the same place."""
+        """Draw one word with other letter shapes, in the same place. Returns its pieces: a long word can go over several rows."""
         w = self.words[i]
-        if w["word"] is None:  # a line of a table, or a part of a drawing: that one changes with its drawing
-            return w
-        new = self.kept(self.hand.parts(self.flat[w["word"]], self.size), self.room)
-        self.drawn[w["word"]], self.cuts[w["word"]] = new, self.hand.cuts
-        img, base = self.laid(w["word"], w["parts"], w["bend"][1])
-        if w["rtl"]:
-            w["x"] += w["img"].shape[1] - img.shape[1]
-        w.update(y=w["y"] + w["base"] - base, img=img, base=base)
-        return w
+        n = w["word"]
+        if n is None:  # a line of a table, or a part of a drawing: that one changes with its drawing
+            return [w]
+        formula_ = any(kind == "formula" for _, kind, _ in self.flat[n])
+        new = self.kept(self.hand.parts(self.flat[n], self.size, diacritics=self.diacritics), self.room if formula_ else 1e9)
+        self.drawn[n], self.cuts[n], self.eq_fracs[n] = new, self.hand.cuts, list(self.hand.eq_fracs)
+        self.master.pop(n, None)
+        if n in self.crossed:  # another strike too
+            self.mood[n] = (*self.mood[n][:2], int(self.hand.noise.integers(988027)))
+        crossed, out = self.strike(n), []
+        for w in [w for w in self.words.values() if w["word"] == n and (n in self.cells or w["id"] == i)]:
+            fat = w["bend"][5] if len(w["bend"]) > 5 else 0.0
+            if n in self.cells:
+                c0, c1 = w["bend"][2]
+                img, base = self.laid_parts(n, self._slice_word(n, c0, c1)[0], w["bend"][1], seed_offset=c0 * 104729, limit=self.cells[n], fat=fat, crossed=crossed)
+            else:
+                img, base = self.laid(n, w["parts"], w["bend"][1], fat=fat, crossed=crossed)
+            if w["rtl"]:
+                w["x"] += w["img"].shape[1] - img.shape[1]
+            w.update(y=w["y"] + w["base"] - base, img=img, base=base, bend=(*w["bend"][:3], self.mood[n][2], *w["bend"][4:6], crossed))
+            out.append(w)
+        return out
 
     def render(self, color=(24, 42, 120), changes=None, tell=lambda what, done, total: None, only=None):
         """Page pictures. changes: {word id: (moved right, moved down, color or None, pages further, thickness, darkness)}.
         only: the number of the one page to draw."""
         W, H, pages, changes = self.W, self.H, [], changes or {}
+        is_template = templates.parse_kind(self.kind) is not None
         for n in range(self.pages) if only is None else [only]:
             page = paper(self.kind, W, H, self.gap, self.top, self.bottom)
             flow = cv2.resize(self.hand.noise.uniform(.84, 1, (H // 60, W // 60)).astype(np.float32), (W, H),
@@ -1169,18 +2164,213 @@ class Layout:
                     continue
                 spot = np.s_[y + a:y + a + img.shape[0], x + b:x + b + img.shape[1]]
                 alpha = (np.clip(img * 1.12, 0, 1) * flow[spot])[..., None]
-                page[spot] = page[spot] * (1 - alpha) + np.array(own or color, np.float32) * deep * alpha
+                ink_color = np.array(own or color, np.float32) * deep
+                if is_template:
+                    ink_rgb = np.clip(ink_color / 255.0, 0.0, 1.0)
+                    page[spot] = page[spot] * (1.0 - alpha * (1.0 - ink_rgb))
+                else:
+                    page[spot] = page[spot] * (1 - alpha) + ink_color * alpha
             pages.append(Image.fromarray(np.clip(page, 0, 255).astype(np.uint8)))
         return pages
 
 
-def save(pages, out):
-    pages[0].save(out, "PDF", resolution=DPI, save_all=True, append_images=pages[1:], quality=93,
-                  creator="Unhand", producer="Unhand")
+def fit_pages_report(
+    hand,
+    text: str,
+    target_pages: int,
+    kind: str = "white",
+    page: str = "a4",
+    spacing_mm: float | None = None,
+    size_mm: float | None = None,
+    margin_mm: float | None = None,
+    **layout_kwargs,
+) -> dict:
+    """Search bounded readable adjustments (±22% size/spacing, margins 10..25 mm) to fit text into target_pages,
+    returning a structured feasibility report with current_pages and min_pages/max_pages."""
+    if not isinstance(target_pages, int) or isinstance(target_pages, bool) or target_pages < 1:
+        raise ValueError("target_pages must be an integer >= 1")
+
+    mm = DPI / 25.4
+    _, _, _, step, size, margin = measures(kind, page, spacing_mm, size_mm, margin_mm)
+    base_spacing = float(spacing_mm) if spacing_mm is not None else step / mm
+    base_size = float(size_mm) if size_mm is not None else size / mm
+    base_margin = float(margin_mm) if margin_mm is not None else margin / mm
+    mg_start = min(25.0, max(10.0, base_margin))
+
+    # Every try uses the letters of the first layout, made smaller or larger, so the answer holds for the page that is made of them.
+    old = layout_kwargs.pop("old", None)
+
+    def _layout(sp: float | None, sz: float | None, mg: float | None) -> Layout:
+        return Layout(hand, text, kind=kind, page=page, spacing_mm=sp, size_mm=sz, margin_mm=mg, old=old, measure=True, **layout_kwargs)
+
+    def _min_ext_pages(cur_lay: Layout) -> int:
+        if cur_lay.pages <= 1:
+            return 1
+        min_lay = _layout(round(base_spacing * 0.78, 2), round(base_size * 0.78, 2), 10.0)
+        return min_lay.pages
+
+    old = base_lay = _layout(spacing_mm, size_mm, margin_mm)
+    if base_lay.pages == target_pages:
+        return {
+            "ok": True,
+            "size_mm": round(base_size, 2),
+            "spacing_mm": round(base_spacing, 2),
+            "margin_mm": round(base_margin, 2),
+            "pages": base_lay.pages,
+            "base": base_lay,
+            "current_pages": base_lay.pages,
+            "min_pages": _min_ext_pages(base_lay),
+        }
+
+    shrink = base_lay.pages > target_pages
+    sp_ext = round(base_spacing * (0.78 if shrink else 1.22), 2)
+    sz_ext = round(base_size * (0.78 if shrink else 1.22), 2)
+    mg_ext = 10.0 if shrink else 25.0
+
+    ext_lay = _layout(sp_ext, sz_ext, mg_ext)
+    if shrink and ext_lay.pages > target_pages:
+        return {
+            "ok": False,
+            "reason": "too_much_content",
+            "target_pages": target_pages,
+            "current_pages": base_lay.pages,
+            "min_pages": ext_lay.pages,
+        }
+    if not shrink and ext_lay.pages < target_pages:
+        return {
+            "ok": False,
+            "reason": "too_little_content",
+            "target_pages": target_pages,
+            "current_pages": base_lay.pages,
+            "max_pages": ext_lay.pages,
+        }
+
+    min_ext_pages = ext_lay.pages if shrink else _min_ext_pages(base_lay)
+
+    lo, hi = 0.0, 1.0
+    best: tuple[float, int, float, float, float, Layout] = (1.0, ext_lay.pages, sp_ext, sz_ext, mg_ext, ext_lay)
+    for _ in range(6):
+        mid = (lo + hi) / 2.0
+        sp = round(base_spacing + mid * (sp_ext - base_spacing), 2)
+        sz = round(base_size + mid * (sz_ext - base_size), 2)
+        mg = round(mg_start + mid * (mg_ext - mg_start), 2)
+        lay = _layout(sp, sz, mg)
+        reached = (lay.pages <= target_pages) if shrink else (lay.pages >= target_pages)
+        if reached:
+            hi = mid
+            if lay.pages == target_pages or best[1] != target_pages:
+                best = (mid, lay.pages, sp, sz, mg, lay)
+        else:
+            lo = mid
+
+    if best[1] == target_pages:
+        return {
+            "ok": True,
+            "size_mm": best[3],
+            "spacing_mm": best[2],
+            "margin_mm": best[4],
+            "base": base_lay,
+            "pages": best[1],
+            "current_pages": base_lay.pages,
+            "min_pages": min_ext_pages,
+        }
+
+    # Fine-tune spacing/margin at fixed size (fast via old=cache) if a discrete page jump skipped target_pages.
+    _, _, best_sp, best_sz, best_mg, best_lay = best
+    sp_lo, sp_hi = sorted((round(base_spacing * 0.78, 2), round(base_spacing * 1.22, 2)))
+    for frac in (0.15, 0.3, 0.5, 0.7, 0.85):
+        sp_try = round(best_sp + frac * (base_spacing - best_sp), 2)
+        sp_try = min(sp_hi, max(sp_lo, sp_try))
+        mg_try = round(best_mg + frac * (mg_start - best_mg), 2)
+        mg_try = min(25.0, max(10.0, mg_try))
+        lay = _layout(sp_try, best_sz, mg_try)
+        if lay.pages == target_pages:
+            return {
+                "ok": True,
+                "size_mm": best_sz,
+                "spacing_mm": sp_try,
+                "margin_mm": mg_try,
+                "base": base_lay,
+                "pages": lay.pages,
+                "current_pages": base_lay.pages,
+                "min_pages": min_ext_pages,
+            }
+
+    if shrink:
+        return {
+            "ok": False,
+            "reason": "too_much_content",
+            "target_pages": target_pages,
+            "current_pages": base_lay.pages,
+            "min_pages": min_ext_pages,
+        }
+    return {
+        "ok": False,
+        "reason": "too_little_content",
+        "target_pages": target_pages,
+        "current_pages": base_lay.pages,
+        "max_pages": ext_lay.pages,
+    }
+
+
+def fit_pages(
+    hand,
+    text: str,
+    target_pages: int,
+    kind: str = "white",
+    page: str = "a4",
+    spacing_mm: float | None = None,
+    size_mm: float | None = None,
+    margin_mm: float | None = None,
+    **layout_kwargs,
+) -> dict | None:
+    """Search bounded readable adjustments (±22% size/spacing, margins 10..25 mm) to fit text into target_pages."""
+    rep = fit_pages_report(
+        hand,
+        text,
+        target_pages,
+        kind=kind,
+        page=page,
+        spacing_mm=spacing_mm,
+        size_mm=size_mm,
+        margin_mm=margin_mm,
+        **layout_kwargs,
+    )
+    if not rep.get("ok"):
+        return None
+    return {
+        "size_mm": rep["size_mm"],
+        "spacing_mm": rep["spacing_mm"],
+        "margin_mm": rep["margin_mm"],
+        "pages": rep["pages"],
+        "base": rep["base"],
+    }
+
+
+def save(pages: list[Image.Image], out, quality: str = "print"):
+    if quality not in PDF_PRESETS:
+        raise ValueError(f"unknown PDF quality preset: {quality!r} (choose {', '.join(PDF_PRESETS)})")
+    target_dpi, jpeg_quality = PDF_PRESETS[quality]
+    if target_dpi < DPI:
+        scale = target_dpi / DPI
+        out_pages = [
+            p.resize((max(1, round(p.width * scale)), max(1, round(p.height * scale))), Image.LANCZOS)
+            for p in pages
+        ]
+    else:
+        out_pages = pages
+    out_pages[0].save(
+        out, "PDF", resolution=target_dpi, save_all=True, append_images=out_pages[1:],
+        quality=jpeg_quality, creator="Unhand", producer="Unhand",
+    )
 
 
 def write(hand, text, out, kind="white", color=(24, 42, 120), spacing_mm=None, size_mm=None, margin_mm=None,
-          align="auto", page="a4", look=1, press=2):
-    pages = Layout(hand, text, kind, page, spacing_mm, size_mm, margin_mm, align, look=look, press=press).render(color)
-    save(pages, out)
+          align="auto", page="a4", look=1, press=2, diacritics: bool = False, fatigue: bool = False, quality: str = "print",
+          pen_rules: dict | bool | None = None, old=None):
+    if quality not in PDF_PRESETS:
+        raise ValueError(f"unknown PDF quality preset: {quality!r} (choose {', '.join(PDF_PRESETS)})")
+    pages = Layout(hand, text, kind, page, spacing_mm, size_mm, margin_mm, align, look=look, press=press,
+                   diacritics=diacritics, fatigue=fatigue, pen_rules=pen_rules, old=old).render(color)
+    save(pages, out, quality=quality)
     return pages

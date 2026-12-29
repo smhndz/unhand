@@ -1,4 +1,6 @@
 """Saved handwritings: a folder for each one, with its letter pieces."""
+from __future__ import annotations
+
 import functools
 import hashlib
 import io
@@ -67,6 +69,86 @@ def keep(new):
         swap(tmp, HOME / "settings.json")
 
 
+_SECRET_ENV_FALLBACKS = (
+    ("gemini_api_key", "GEMINI_API_KEY", None),
+    ("openai_api_key", "OPENAI_API_KEY", None),
+    ("claude_api_key", "ANTHROPIC_API_KEY", None),
+    ("ollama_url", "OLLAMA_HOST", "http://127.0.0.1:11434"),
+)
+
+
+def _read_raw_secrets() -> dict:
+    try:
+        out = json.loads((HOME / ".secrets.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+def secrets() -> dict:
+    """Read isolated provider credentials from ~/.unhand/.secrets.json with env var fallbacks."""
+    out = _read_raw_secrets()
+    for key, env_var, default in _SECRET_ENV_FALLBACKS:
+        if not out.get(key):
+            env_val = os.environ.get(env_var, "")
+            if env_val:
+                out[key] = env_val
+            elif default is not None:
+                out[key] = default
+    return out
+
+
+def save_secrets(updates: dict) -> None:
+    """Atomically update ~/.unhand/.secrets.json (0600 on POSIX). Empty string preserves; None removes."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    path = HOME / ".secrets.json"
+    tmp = HOME / f".secrets.{os.getpid()}"
+    with KEEPING:
+        current = _read_raw_secrets()
+        for key, value in updates.items():
+            if value is None or (isinstance(value, dict) and value.get("clear") is True):
+                current.pop(key, None)
+            elif value == "":
+                continue
+            else:
+                current[key] = value
+        tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), "utf-8")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        swap(tmp, path)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+
+
+def _key_hint(value: str | None) -> dict:
+    if not value:
+        return {"has_key": False, "hint": ""}
+    hint = f"…{value[-4:]}" if len(value) >= 4 else "…"
+    return {"has_key": True, "hint": hint}
+
+
+def public_vision_config() -> dict:
+    """Return non-secret vision provider configuration and masked key hints."""
+    cfg = settings()
+    sec = secrets()
+    mode = cfg.get("vision_mode")
+    if mode not in ("auto", "agent", "standalone"):
+        mode = "auto"
+    return {
+        "provider": cfg.get("vision_provider") or "",
+        "model": cfg.get("vision_model") or "",
+        "vision_mode": mode,
+        "ollama_url": sec.get("ollama_url") or "http://127.0.0.1:11434",
+        "openai_base_url": cfg.get("openai_base_url") or sec.get("openai_base_url") or "",
+        "providers": {
+            "gemini": _key_hint(sec.get("gemini_api_key")),
+            "openai": _key_hint(sec.get("openai_api_key")),
+            "claude": _key_hint(sec.get("claude_api_key")),
+            "ollama": {"has_key": False, "hint": ""},
+        },
+    }
+
+
 def ready():
     """Names of the handwritings that come with the skill."""
     return sorted(d.name for d in READY.iterdir() if (d / "hand.json").exists()) if READY.exists() else []
@@ -131,7 +213,7 @@ def request(new=None):
 
 class Store:
     def __init__(self, name, create=False):
-        if not re.fullmatch(r"[\w-]([\w -]{0,38}[\w-])?", name) or re.fullmatch(RESERVED, name, re.I):
+        if not re.fullmatch(r"[\w-]([\w ()-]{0,38}[\w)-])?", name) or re.fullmatch(RESERVED, name, re.I):
             raise ValueError("the name may only have letters, digits, spaces, _ and -")
         self.name, self.dir, self.pack = name, HOME / name, {}
         self.file = self.dir / "hand.json"
@@ -401,3 +483,211 @@ def forms(store, out, size=20):
         files.append(out / f"forms{n // 17 + 1}.png")
         Image.fromarray(np.vstack(strips[n:n + 17])).save(files[-1])
     return files
+
+
+EXPORT_FORMAT_VERSION = 1
+APP_VERSION = "0.4.0"
+MAX_IMPORT_BYTES = 50 * 1024 * 1024
+ALLOWED_ARCHIVE_FILES = frozenset({"manifest.json", "hand.json", "pieces.zip", "stand.json"})
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_HAND_NAME_RE = re.compile(r"[\w-]([\w ()-]{0,38}[\w)-])?")
+_PIECE_ENTRY_RE = re.compile(r"[0-9A-Za-z_-]+(\.png)?")
+
+
+def _safe_zip_member(filename: str) -> bool:
+    if not filename or "\x00" in filename:
+        return False
+    if filename.startswith(("/", "\\")) or "/" in filename or "\\" in filename:
+        return False
+    if ".." in filename or ":" in filename:
+        return False
+    return True
+
+
+def _read_zip_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, remaining: int) -> bytes:
+    if info.file_size > remaining:
+        raise ValueError("archive exceeds 50 MB uncompressed size limit")
+    chunks: list[bytes] = []
+    read_total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            read_total += len(chunk)
+            if read_total > remaining:
+                raise ValueError("archive exceeds 50 MB uncompressed size limit")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _sanitize_hand_name(raw: str) -> str:
+    cleaned = re.sub(r"[^\w ()-]", "", str(raw or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = cleaned.lstrip("() ").rstrip(" ")
+    if len(cleaned) > 40:
+        cleaned = cleaned[:40].rstrip(" ")
+    if not cleaned or not _HAND_NAME_RE.fullmatch(cleaned) or re.fullmatch(RESERVED, cleaned, re.I):
+        return "imported"
+    return cleaned
+
+
+def _resolve_unique_name(raw: str) -> str:
+    base = _sanitize_hand_name(raw)
+    if not (HOME / base).exists():
+        return base
+    n = 2
+    while True:
+        suffix = f" ({n})"
+        prefix = base[: 40 - len(suffix)].rstrip(" -")
+        if not prefix or not _HAND_NAME_RE.fullmatch(prefix):
+            prefix = "imported"
+        candidate = f"{prefix}{suffix}"
+        if not (HOME / candidate).exists():
+            return candidate
+        n += 1
+
+
+def export_hand(name: str) -> bytes:
+    """Export a handwriting to an in-memory .unhand ZIP archive without private or pickle files."""
+    s = Store(name)
+    pieces_map = s.data.get("pieces")
+    if not isinstance(pieces_map, dict):
+        raise ValueError("invalid hand.json structure")
+
+    pack: dict[str, bytes] = {}
+    z_path = s.dir / "pieces.zip"
+    if z_path.is_file():
+        try:
+            with zipfile.ZipFile(z_path, "r") as pz:
+                for entry in pz.namelist():
+                    pack[entry] = pz.read(entry)
+        except (OSError, zipfile.BadZipFile):
+            pack = {}
+
+    pieces_buf = io.BytesIO()
+    with zipfile.ZipFile(pieces_buf, "w", compression=zipfile.ZIP_STORED) as pz:
+        for pid in pieces_map:
+            raw = pack.get(pid)
+            if raw is None:
+                p_file = s.dir / f"{pid}.png"
+                if p_file.is_file():
+                    raw = p_file.read_bytes()
+            if raw is not None:
+                pz.writestr(pid, raw)
+
+    manifest = {
+        "format_version": EXPORT_FORMAT_VERSION,
+        "name": s.name,
+        "created_at": time.time(),
+        "piece_count": len(pieces_map),
+        "app_version": APP_VERSION,
+    }
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+        zf.writestr("hand.json", s.file.read_bytes())
+        zf.writestr("pieces.zip", pieces_buf.getvalue())
+        stand_file = s.dir / "stand.json"
+        if stand_file.is_file():
+            zf.writestr("stand.json", stand_file.read_bytes())
+    return out.getvalue()
+
+
+def import_hand(data: bytes, name: str | None = None) -> str:
+    """Validate and import a .unhand ZIP archive into store.HOME, returning the final hand name."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError("empty archive")
+
+    try:
+        outer = zipfile.ZipFile(io.BytesIO(data), "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError("invalid .unhand archive") from exc
+
+    with outer:
+        infos = outer.infolist()
+        seen_names: set[str] = set()
+        for info in infos:
+            fname = info.filename
+            if info.is_dir() or not _safe_zip_member(fname) or fname not in ALLOWED_ARCHIVE_FILES:
+                raise ValueError(f"disallowed archive entry: {fname}")
+            if fname in seen_names:
+                raise ValueError(f"duplicate archive entry: {fname}")
+            seen_names.add(fname)
+
+        for req in ("manifest.json", "hand.json", "pieces.zip"):
+            if req not in seen_names:
+                raise ValueError(f"missing required archive entry: {req}")
+
+        remaining = MAX_IMPORT_BYTES
+        extracted: dict[str, bytes] = {}
+        for info in infos:
+            blob = _read_zip_capped(outer, info, remaining)
+            remaining -= len(blob)
+            extracted[info.filename] = blob
+
+    try:
+        manifest = json.loads(extracted["manifest.json"].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("invalid manifest.json") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid manifest.json")
+
+    try:
+        hand_data = json.loads(extracted["hand.json"].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("invalid hand.json") from exc
+    if not isinstance(hand_data, dict) or not isinstance(hand_data.get("pieces"), dict):
+        raise ValueError("invalid hand.json structure")
+    if "spacing" in hand_data and not isinstance(hand_data["spacing"], dict):
+        raise ValueError("invalid hand.json structure")
+
+    if "stand.json" in extracted:
+        try:
+            stand_data = json.loads(extracted["stand.json"].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("invalid stand.json") from exc
+        if not isinstance(stand_data, dict):
+            raise ValueError("invalid stand.json")
+
+    try:
+        inner = zipfile.ZipFile(io.BytesIO(extracted["pieces.zip"]), "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError("invalid pieces.zip") from exc
+
+    piece_blobs: dict[str, bytes] = {}
+    with inner:
+        inner_remaining = MAX_IMPORT_BYTES
+        for pinfo in inner.infolist():
+            pname = pinfo.filename
+            if pinfo.is_dir() or not _safe_zip_member(pname) or not _PIECE_ENTRY_RE.fullmatch(pname):
+                raise ValueError(f"disallowed piece entry: {pname}")
+            if pname in piece_blobs:
+                raise ValueError(f"duplicate piece entry: {pname}")
+            raw_png = _read_zip_capped(inner, pinfo, inner_remaining)
+            inner_remaining -= len(raw_png)
+            if not raw_png.startswith(PNG_MAGIC):
+                raise ValueError(f"non-PNG entry in pieces.zip: {pname}")
+            piece_blobs[pname] = raw_png
+
+    chosen_raw = name.strip() if isinstance(name, str) and name.strip() else str(manifest.get("name") or "imported")
+    final_name = _resolve_unique_name(chosen_raw)
+
+    HOME.mkdir(parents=True, exist_ok=True)
+    part = HOME / f".import-{os.getpid()}-{time.time_ns()}"
+    try:
+        part.mkdir(parents=True, exist_ok=False)
+        (part / "hand.json").write_bytes(extracted["hand.json"])
+        (part / "pieces.zip").write_bytes(extracted["pieces.zip"])
+        if "stand.json" in extracted:
+            (part / "stand.json").write_bytes(extracted["stand.json"])
+        for pname, raw_png in piece_blobs.items():
+            stem = pname[:-4] if pname.endswith(".png") else pname
+            (part / f"{stem}.png").write_bytes(raw_png)
+        part.rename(HOME / final_name)
+    except Exception:
+        shutil.rmtree(part, ignore_errors=True)
+        raise
+
+    return final_name

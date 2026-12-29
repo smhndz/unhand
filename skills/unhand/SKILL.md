@@ -49,8 +49,12 @@ Look at the preview before you hand over the PDF. Read every word of it, Arabic 
 
 Equations go between `$` signs as LaTeX, `$$...$$` alone on a line is centered: fractions, powers, indices, roots, sums, integrals, limits, matrices, cases, accents and Greek letters. Plain x², √9 and ½ work too. A formula with Arabic letters runs right to left. Fraction bars, roots, large brackets and arrows are drawn with the pen width of the user; every other sign needs a sample.
 
-Tables are rows under each other, two or more, with the first one for the headings: `| No. | Voltage |`, then `|---|---|`, then `| 1 | 2 V |`. A cell may hold a formula; write `\|` for a bar inside a cell. The lines are drawn with the pen width of the user. Merged cells are not supported: repeat the text or leave the cell empty, and tell the user.
+Tables are rows under each other, two or more, with the first one for the headings: `| No. | Voltage |`, then `|---|---|`, then `| 1 | 2 V |`. A cell may hold a formula; write `\|` for a bar inside a cell. The lines are drawn with the pen width of the user. A cell with only `[<]` is merged with the one before it, and a cell with only `[^]` with the one above; a plain `<` or `^` is written as a sign.
+
+`~~wrong~~ right` crosses a word out, each time in another way. `[box]` or `[مربع]` at the start of a line frames it by hand. Lines between `[align]` and `[/align]` get their `=` signs under each other. `# ` at the start of a line makes it a title and is not written itself.
+
+`--fit-pages N` changes size, spacing and margins a little so that the text fills N pages, or says that it cannot. `--diacritics` writes Arabic vowel marks, `--pen-rules` colors titles, questions and equations, `--fatigue` lets the writing loosen towards the end, `--quality` takes print, balanced or compact.
 
 ## Privacy
 
-Handwriting is personal. It is kept in `~/.unhand/NAME` on this computer, and the documents of the page in `~/.unhand/.papers`, the text of pictures you read in `~/.unhand/.read`, so that the same file is not read twice. Do not upload it, commit it or put it in a project folder. `delete --name NAME --yes` removes it, only when the user asks.
+Handwriting is personal. It is kept in `~/.unhand/NAME` on this computer, and the documents of the page in `~/.unhand/.papers`, the text of pictures you read in `~/.unhand/.read`, so that the same file is not read twice. The page can also read photos without you, through Gemini, OpenAI, Claude or Ollama, if the user enters a key in its settings. Those photos go to that service, so say so if the user asks about it, never enter a key for them, and never read or print `~/.unhand/.secrets.json`. Do not upload a handwriting, commit it or put it in a project folder. `delete --name NAME --yes` removes it, only when the user asks.

@@ -1,4 +1,6 @@
 """The page: add photos, answer about unclear letters, write a text, move and color words, save a PDF."""
+from __future__ import annotations
+
 import base64
 import collections
 import hashlib
@@ -13,9 +15,10 @@ import threading
 import time
 import urllib.request
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import numpy as np
 from PIL import Image, ImageColor, ImageOps
@@ -27,15 +30,54 @@ import pdffile
 import picker
 import practice
 import reader
+import sanitize
 import script as S
 import store as store_
+import templates
 import textfile
+import vision
 import writer
 from store import Store, learn, note, text_of
 
 IDLE = 300        # seconds without a sign of the page before the program closes
 BIGGEST = 60 << 20
 SAMPLES = ("السلام عليكم", "Hello there")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_MIMES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".json": "application/json",
+}
+
+
+def resolve_static(rel_path: str) -> tuple[bytes, str] | None:
+    """Resolve a static asset path strictly inside STATIC_DIR, or return None."""
+    if not rel_path or not isinstance(rel_path, str):
+        return None
+    if "\x00" in rel_path or rel_path.startswith(("/", "\\")):
+        return None
+    cleaned = rel_path.replace("\\", "/")
+    if any(part in ("", ".", "..") for part in cleaned.split("/")):
+        return None
+    if Path(cleaned).is_absolute():
+        return None
+    try:
+        base = STATIC_DIR.resolve()
+        target = (base / cleaned).resolve()
+        target.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    if not target.is_file():
+        return None
+    mime = STATIC_MIMES.get(target.suffix.lower(), "application/octet-stream")
+    try:
+        return target.read_bytes(), mime
+    except OSError:
+        return None
 
 
 def png(ink):
@@ -59,6 +101,92 @@ def card(store, i):
                 rtl=S.is_arabic(p["toks"][0]), unsure=p["unsure"], odd=p.get("odd", False), img=inline(buf.getvalue()))
 
 
+def _piece_raw_bytes(store, pid: str) -> bytes | None:
+    p_file = store.dir / f"{pid}.png"
+    if p_file.is_file():
+        return p_file.read_bytes()
+    z_file = store.dir / "pieces.zip"
+    if z_file.is_file():
+        try:
+            with zipfile.ZipFile(z_file) as z:
+                if pid in z.namelist():
+                    return z.read(pid)
+        except (OSError, zipfile.BadZipFile, KeyError):
+            return None
+    return None
+
+
+def _piece_dims(store, pid: str) -> tuple[int, int]:
+    p_file = store.dir / f"{pid}.png"
+    if p_file.is_file():
+        with Image.open(p_file) as im:
+            return im.width, im.height
+    raw = _piece_raw_bytes(store, pid)
+    if raw is None:
+        return 0, 0
+    with Image.open(io.BytesIO(raw)) as im:
+        return im.width, im.height
+
+
+_ARABIC_ALPHA = (
+    "ا", "أ", "إ", "آ", "ٱ", "ء",
+    "ب", "پ", "ت", "ث",
+    "ج", "چ", "ح", "خ",
+    "د", "ذ", "ر", "ز", "ژ",
+    "س", "ش", "ص", "ض", "ط", "ظ", "ع", "غ",
+    "ف", "ڤ", "ق", "ك", "ک", "گ", "ل",
+    "م", "ن", "ه", "ة", "و", "ؤ", "ى", "ي", "ئ",
+    "لا", "لأ", "لإ", "لآ",
+)
+_ARABIC_RANK = {ch: idx for idx, ch in enumerate(_ARABIC_ALPHA)}
+
+
+def _letter_sort_key(tok: str) -> tuple:
+    if tok and S.is_arabic(tok):
+        return (0, _ARABIC_RANK.get(tok, 1000), 0, tok)
+    if len(tok) == 1 and tok.isascii() and tok.isalpha():
+        return (1, ord(tok.lower()), 0 if tok.islower() else 1, tok)
+    if tok and tok.isdigit():
+        return (2, 0 if tok.isascii() else 1, 0, tok)
+    return (3, 0, 0, tok)
+
+
+class FitPagesError(Exception):
+    def __init__(self, report: dict):
+        self.report = report
+        super().__init__(str(report.get("reason") or "cannot_fit"))
+
+
+def _piece_summary(store, pid: str) -> dict:
+    p = store.data["pieces"][pid]
+    w, h = _piece_dims(store, pid)
+    toks = list(p.get("toks") or [])
+    cuts = [int(c) for c in (p.get("cuts") or [])]
+    span = [int(x) for x in (p.get("span") or [0, w])]
+    ar = bool(toks) and S.is_arabic(toks[0])
+    edges = [span[0], *cuts, span[1]]
+    if ar:
+        forms = [writer.FORMS[(into, leaves)] for _, into, leaves in S.keys(p)[::-1]]
+    else:
+        forms = ["alone" for _ in toks]
+    return {
+        "id": pid,
+        "text": text_of(p) if toks else "",
+        "toks": toks,
+        "cuts": cuts,
+        "span": span,
+        "edges": edges,
+        "forms": forms,
+        "whole": [int(x) for x in (p.get("whole") or [])],
+        "status": p.get("status", "new"),
+        "unsure": bool(p.get("unsure")),
+        "odd": bool(p.get("odd")),
+        "width": w,
+        "height": h,
+        "arabic": ar,
+    }
+
+
 def beat():
     """The agent calls this so the page knows somebody is there."""
     store_.HOME.mkdir(parents=True, exist_ok=True)
@@ -70,6 +198,16 @@ def agent_here():
         return time.time() - (store_.HOME / "agent").stat().st_mtime < 10
     except OSError:
         return False
+
+
+def use_standalone() -> bool:
+    """Return True when standalone vision should handle photos, scans, and diagram labels."""
+    mode = store_.settings().get("vision_mode") or "auto"
+    if mode == "standalone":
+        return True
+    if mode == "agent":
+        return False
+    return not agent_here() and vision.from_store() is not None
 
 
 def running():
@@ -156,6 +294,292 @@ class App:
         store_.keep({k: q[k] for k in ("lang", "sets", "notips") if k in q})
         return {}
 
+    def vision_config_get(self, _):
+        """Return public vision config (never raw API keys)."""
+        return dict(store_.public_vision_config(), default_models=dict(vision.DEFAULT_MODELS))
+
+    def vision_config_set(self, q):
+        """Update standalone vision provider settings and isolated secrets."""
+        settings_update = {}
+        if "vision_mode" in q:
+            mode = (q["vision_mode"] or "auto").strip().lower()
+            if mode not in ("auto", "agent", "standalone"):
+                raise ValueError("invalid vision_mode")
+            settings_update["vision_mode"] = mode
+        prov_val = q.get("vision_provider") if "vision_provider" in q else q.get("provider")
+        if prov_val is not None:
+            prov = str(prov_val).strip().lower()
+            if prov and prov not in vision.SUPPORTED_PROVIDERS:
+                raise ValueError("invalid vision_provider")
+            settings_update["vision_provider"] = prov
+        model_val = q.get("vision_model") if "vision_model" in q else q.get("model")
+        if model_val is not None:
+            settings_update["vision_model"] = str(model_val).strip()
+        if "openai_base_url" in q:
+            settings_update["openai_base_url"] = str(q["openai_base_url"] or "").strip()
+        if settings_update:
+            store_.keep(settings_update)
+
+        secret_updates = {}
+        for key_name in ("gemini_api_key", "openai_api_key", "claude_api_key", "ollama_url"):
+            if key_name in q:
+                secret_updates[key_name] = q[key_name]
+        active_prov = (
+            settings_update.get("vision_provider")
+            or store_.settings().get("vision_provider")
+            or ""
+        ).strip().lower()
+        if active_prov in ("gemini", "openai", "claude"):
+            if q.get("clear_key") is True:
+                secret_updates[f"{active_prov}_api_key"] = None
+            elif "api_key" in q and f"{active_prov}_api_key" not in secret_updates:
+                secret_updates[f"{active_prov}_api_key"] = q["api_key"]
+        if secret_updates:
+            store_.save_secrets(secret_updates)
+        return self.vision_config_get({})
+
+    def vision_test(self, q):
+        """Test active or supplied vision provider credentials."""
+        cfg = store_.settings()
+        sec = store_.secrets()
+        provider = (q.get("provider") or q.get("vision_provider") or cfg.get("vision_provider") or "").strip().lower()
+        if not provider:
+            raise vision.VisionError("no vision provider selected")
+        model = (q.get("model") or q.get("vision_model") or cfg.get("vision_model") or "").strip() or None
+        api_key = q.get("api_key")
+        if not api_key and provider in ("gemini", "openai", "claude"):
+            api_key = sec.get(f"{provider}_api_key")
+        base_url = q.get("base_url")
+        if not base_url:
+            if provider == "ollama":
+                base_url = q.get("ollama_url") or sec.get("ollama_url")
+            elif provider == "openai":
+                base_url = q.get("openai_base_url") or cfg.get("openai_base_url") or sec.get("openai_base_url")
+        client = vision.VisionClient(provider, model=model, api_key=api_key, base_url=base_url, timeout=30)
+        return client.test_connection()
+
+    def ollama_models(self, q):
+        """List locally installed Ollama models."""
+        base_url = (q.get("base_url") or q.get("ollama_url") or store_.secrets().get("ollama_url") or "http://127.0.0.1:11434").strip()
+        return {"models": vision.ollama_models(base_url)}
+
+    # ---- custom paper templates
+
+    def templates_list(self, _):
+        return {"templates": templates.list_all()}
+
+    def template_upload(self, q, data):
+        tid = q.get("id") or None
+        name = q.get("name") or "Custom paper"
+        page_w = float(q.get("page_w") or 210.0)
+        page_h = float(q.get("page_h") or 297.0)
+        margins = {
+            "top": float(q.get("top") or 25.0),
+            "right": float(q.get("right") or 20.0),
+            "bottom": float(q.get("bottom") or 25.0),
+            "left": float(q.get("left") or 20.0),
+        }
+        first_line = float(q.get("first_line") or margins["top"])
+        line_spacing = float(q.get("line_spacing") or 9.0)
+        return templates.create(
+            name=name,
+            data=data,
+            page_mm=(page_w, page_h),
+            margins_mm=margins,
+            first_line_mm=first_line,
+            line_spacing_mm=line_spacing,
+            tid=tid,
+        )
+
+    def template_save(self, q):
+        tid = q["id"]
+        old = templates.load_meta(tid)
+        name = q.get("name", old["name"])
+        if "page_mm" in q and q["page_mm"] is not None:
+            page_mm = tuple(float(v) for v in q["page_mm"])
+        else:
+            page_mm = (
+                float(q.get("page_w", old["page_mm"][0])),
+                float(q.get("page_h", old["page_mm"][1])),
+            )
+        if "margins_mm" in q and isinstance(q["margins_mm"], dict):
+            margins = {**old["margins_mm"], **q["margins_mm"]}
+        else:
+            margins = {
+                k: float(q.get(k, old["margins_mm"][k]))
+                for k in ("top", "right", "bottom", "left")
+            }
+        first_line = float(q.get("first_line_mm", q.get("first_line", old["first_line_mm"])))
+        line_spacing = float(q.get("line_spacing_mm", q.get("line_spacing", old["line_spacing_mm"])))
+        return templates.create(
+            name=name,
+            data=b"",
+            page_mm=page_mm,
+            margins_mm=margins,
+            first_line_mm=first_line,
+            line_spacing_mm=line_spacing,
+            tid=tid,
+        )
+
+    def template_delete(self, q):
+        templates.delete(q["id"])
+        return {}
+
+    def template_bg(self, q):
+        return templates.bg_bytes(q["id"])
+
+    def _launch_standalone_photos(self, name: str):
+        def worker():
+            s = Store(name, create=True)
+            client = vision.from_store()
+            if client is None:
+                job = s.job() or {"photos": []}
+                s.set_job(dict(job, state="error", error="no vision provider configured"))
+                return
+            try:
+                while True:
+                    job = s.job()
+                    if not job:
+                        return
+                    pending = [p for p in job.get("photos", []) if not p.get("done")]
+                    if not pending:
+                        break
+                    photo = pending[0]
+                    photo_file = photo["file"]
+                    practice_text = job.get("text")
+                    self.tell("cut")
+                    note("cut", hand=s.name)
+                    draft = client.transcribe_handwriting(Path(photo_file), practice_text=practice_text)
+                    try:
+                        with self.lock:
+                            learn(s, photo_file, draft)
+                    except reader.ReadError as err1:
+                        # Automatic retry at most 1 time with the alignment error hint
+                        draft = client.transcribe_handwriting(
+                            Path(photo_file),
+                            practice_text=practice_text,
+                            retry_hint=str(err1),
+                        )
+                        try:
+                            with self.lock:
+                                learn(s, photo_file, draft)
+                        except reader.ReadError as err2:
+                            cur = s.job() or job
+                            s.set_job(
+                                dict(
+                                    cur,
+                                    state="manual_fallback",
+                                    draft_text=draft,
+                                    failed_file=photo_file,
+                                    error=str(err2),
+                                )
+                            )
+                            return
+                    note("cutdone", hand=s.name)
+                with self.lock:
+                    picker.pick(s)
+                    cur = s.job() or {"photos": []}
+                    cur = {k: v for k, v in cur.items() if k not in ("error", "draft_text", "failed_file")}
+                    cur["state"] = "ready"
+                    s.set_job(cur)
+                note("ready", hand=s.name)
+            except Exception as err:
+                cur = s.job() or {"photos": []}
+                s.set_job(dict(cur, state="error", error=str(err) or type(err).__name__))
+            finally:
+                self.tell(None)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_standalone_document(self, req_id: int, key: str, files: list[str]):
+        def worker():
+            client = vision.from_store()
+            if client is None:
+                cur = store_.request()
+                if cur.get("id") == req_id:
+                    store_.request(dict(cur, state="error", error="no vision provider configured"))
+                return
+            try:
+                note("document")
+                text = client.transcribe_document([Path(f) for f in files])
+                cur = store_.request()
+                if cur.get("id") != req_id or cur.get("state") == "stopped":
+                    return
+                store_.request(dict(cur, state="done", text=text))
+                if key:
+                    store_.reading(key, text)
+                note("textdone")
+            except Exception as err:
+                cur = store_.request()
+                if cur.get("id") == req_id and cur.get("state") != "stopped":
+                    store_.request(dict(cur, state="error", error=str(err) or type(err).__name__))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_standalone_diagram(self, req_id: int, key: str, image_file: str, size: tuple[int, int]):
+        def worker():
+            client = vision.from_store()
+            if client is None:
+                cur = store_.request()
+                if cur.get("id") == req_id:
+                    store_.request(dict(cur, state="error", error="no vision provider configured"))
+                return
+            try:
+                note("document")
+                labels = client.detect_diagram_labels(Path(image_file), int(size[0]), int(size[1]))
+                formatted = (
+                    "\n".join(f"{x0},{y0},{x1},{y1} {lbl}" for x0, y0, x1, y1, lbl in labels)
+                    if labels
+                    else "-"
+                )
+                cur = store_.request()
+                if cur.get("id") != req_id or cur.get("state") == "stopped":
+                    return
+                store_.request(dict(cur, state="done", text=formatted))
+                if key:
+                    store_.reading(key, formatted)
+                note("textdone")
+            except Exception as err:
+                cur = store_.request()
+                if cur.get("id") == req_id and cur.get("state") != "stopped":
+                    store_.request(dict(cur, state="error", error=str(err) or type(err).__name__))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def photo_manual_text(self, q):
+        """Accept user-corrected transcription after VLM fallback and advance job."""
+        self.tell("cut")
+        s = Store(q["name"], create=True)
+        job = s.job()
+        if not job or not job.get("photos"):
+            raise ValueError("no photos")
+        target_name = Path(q["file"]).name if q.get("file") else None
+        photo = None
+        if target_name:
+            for p in job["photos"]:
+                if p["file"] == q.get("file") or Path(p["file"]).name == target_name:
+                    photo = p
+                    break
+        if photo is None:
+            photo = next(p for p in job["photos"] if not p.get("done"))
+        _, _, problems = learn(s, photo["file"], q["text"])
+        job = s.job() or job
+        cleaned = {k: v for k, v in job.items() if k not in ("error", "draft_text", "failed_file")}
+        if all(p.get("done") for p in cleaned.get("photos", [])):
+            picker.pick(s)
+            cleaned["state"] = "ready"
+            s.set_job(cleaned)
+            note("ready", hand=s.name)
+            return dict(state="ready", problems=problems)
+        if use_standalone():
+            cleaned["state"] = "reading"
+            s.set_job(cleaned)
+            self._launch_standalone_photos(s.name)
+            return dict(state="reading", problems=problems)
+        cleaned["state"] = "waiting"
+        s.set_job(cleaned)
+        return dict(state="waiting", problems=problems)
+
     def state(self, _):
         out = []
         folders = store_.HOME.iterdir() if store_.HOME.exists() else []
@@ -211,12 +635,21 @@ class App:
         if not job or not job["photos"]:
             raise ValueError("no photos")
         lines = q.get("lines")
+        standalone = use_standalone()
         if not lines:
+            if standalone:
+                s.set_job(dict(state="reading", photos=job["photos"]))
+                self._launch_standalone_photos(s.name)
+                return {}
             s.set_job(dict(state="waiting", photos=job["photos"]))
             return {}
         # a practice page: its text is known, so the agent is only needed if the plain way fails
         job = dict(state="reading", photos=job["photos"], text="\n".join(lines))
-        if agent_here() or len(job["photos"]) > 1:
+        if standalone and len(job["photos"]) > 1:
+            s.set_job(job)
+            self._launch_standalone_photos(s.name)
+            return {}
+        if (agent_here() or len(job["photos"]) > 1) and not standalone:
             s.set_job(dict(job, state="waiting"))
             return {}
         s.set_job(job)
@@ -235,14 +668,19 @@ class App:
                 del s.data["pieces"][i]
                 (s.dir / f"{i}.png").unlink(missing_ok=True)
             s.save()
-            s.set_job(dict(job, state="waiting"))
+            if standalone:
+                s.set_job(dict(job, state="reading"))
+                self._launch_standalone_photos(s.name)
+            else:
+                s.set_job(dict(job, state="waiting"))
         return {}
 
     def practice(self, q):
         """What this handwriting lacks, and lines to copy. items: only these signs; groups: only these groups."""
-        lost = practice.lacks(self.hand(Store(q["name"])))
+        hand = self.hand(Store(q["name"]))
+        lost = practice.lacks(hand)
         items = q.get("items") or [i for g in q.get("groups", lost) for i in lost.get(g, [])]
-        return dict(groups={g: [practice.label(i) for i in v] for g, v in lost.items()}, lines=practice.page(items))
+        return dict(groups={g: [practice.label(i) for i in v] for g, v in lost.items()}, lines=practice.page(items), letters=practice.letters(hand))
 
     def textfile(self, q, data):
         kind = q["file"].rsplit(".", 1)[-1].lower()
@@ -274,15 +712,19 @@ class App:
             return dict(text=known, again=True)
         if broken:
             raise ValueError("not a picture")
-        if not agent_here():
+        standalone = use_standalone()
+        if not standalone and not agent_here():
             raise ValueError("no agent")
         for f in store_.HOME.glob("document*.*"):
             if f.suffix != ".json":
                 f.unlink(missing_ok=True)
         f = store_.HOME / f"document.{re.sub('[^a-z0-9]', '', kind)[:8]}"
         f.write_bytes(data)
-        d = dict(id=time.time_ns() // 1000, state="waiting", key=key, files=pdffile.light(data, store_.HOME) or [str(f)])
+        files = pdffile.light(data, store_.HOME) or [str(f)]
+        d = dict(id=time.time_ns() // 1000, state="reading" if standalone else "waiting", key=key, files=files)
         store_.request(d)
+        if standalone:
+            self._launch_standalone_document(d["id"], key, files)
         return dict(waiting=True, id=d["id"])
 
     def document(self, q):
@@ -292,6 +734,9 @@ class App:
             return dict(agent=False)
         if q.get("stop"):
             store_.request(dict(d, state="stopped"))
+            return dict(text=None, agent=False)
+        if d.get("state") == "error":
+            raise vision.VisionError(d.get("error") or "vision error")
         return dict(text=d.get("text"), agent=agent_here() or d["state"] == "reading")
 
     def typed(self, q):
@@ -317,6 +762,165 @@ class App:
     def questions(self, q):
         s = Store(q["name"])
         return dict(cards=[card(s, i) for i in picker.pick(s)])
+
+    def letter_shapes(self, q):
+        """Grouped letter summary across all pieces in a handwriting."""
+        s = Store(q["name"])
+        grouped: dict[str, dict] = {}
+        for p in s.data["pieces"].values():
+            toks = p.get("toks") or []
+            if not toks:
+                continue
+            st = p.get("status", "new")
+            is_unsure = bool(p.get("unsure"))
+            for tok in toks:
+                if not tok:
+                    continue
+                entry = grouped.get(tok)
+                if entry is None:
+                    entry = {
+                        "char": tok,
+                        "arabic": bool(S.is_arabic(tok)),
+                        "active": 0,
+                        "skipped": 0,
+                        "unsure": 0,
+                    }
+                    grouped[tok] = entry
+                if st == "skip":
+                    entry["skipped"] += 1
+                elif st == "ok":
+                    entry["active"] += 1
+                if is_unsure:
+                    entry["unsure"] += 1
+        letters = [grouped[k] for k in sorted(grouped.keys(), key=_letter_sort_key)]
+        return {"letters": letters}
+
+    def pieces(self, q):
+        """Paginated list of pieces in a handwriting with optional filtering."""
+        s = Store(q["name"])
+        flt = (q.get("filter") or "all").strip().lower()
+        query = (q.get("q") or "").strip()
+        offset = max(0, int(q.get("offset") or 0))
+        limit = max(1, min(200, int(q.get("limit") or 50)))
+        all_pieces = s.data["pieces"]
+
+        if flt == "unsure":
+            matched = [i for i, p in all_pieces.items() if p.get("unsure")]
+        elif flt == "odd":
+            matched = [i for i, p in all_pieces.items() if p.get("odd")]
+        elif flt == "arabic":
+            matched = [i for i, p in all_pieces.items() if p.get("toks") and S.is_arabic(p["toks"][0])]
+        elif flt == "letter":
+            if query:
+                q_toks = set(S.tokens(S.clean(query))) | {query}
+                matched = [i for i, p in all_pieces.items() if any(t in (p.get("toks") or []) for t in q_toks)]
+            else:
+                matched = list(all_pieces.keys())
+        else:
+            matched = list(all_pieces.keys())
+
+        total = len(matched)
+        page_ids = matched[offset : offset + limit]
+        items = [_piece_summary(s, i) for i in page_ids]
+        return {"total": total, "offset": offset, "limit": limit, "items": items}
+
+    def piece_img(self, q):
+        """Return grayscale PNG bytes (black ink on white) of a single piece, or None if missing."""
+        s = Store(q["name"])
+        pid = str(q.get("id") or "")
+        if not pid or pid not in s.data["pieces"]:
+            return None
+        raw = _piece_raw_bytes(s, pid)
+        if raw is None:
+            return None
+        img = np.array(Image.open(io.BytesIO(raw)))[..., 0]
+        buf = io.BytesIO()
+        Image.fromarray(255 - img).save(buf, "PNG")
+        return buf.getvalue()
+
+    def piece_update(self, q):
+        """Update piece text, cuts, whole flags, or status; save and invalidate cached Hand."""
+        s = Store(q["name"])
+        pid = str(q["id"])
+        if pid not in s.data["pieces"]:
+            raise ValueError("no such piece")
+        p = s.data["pieces"][pid]
+        w, _ = _piece_dims(s, pid)
+
+        has_text = "text" in q and q["text"] is not None
+        has_cuts = "cuts" in q and q["cuts"] is not None
+        if has_text or has_cuts:
+            new_text = str(q["text"]) if has_text else text_of(p)
+            toks = S.tokens(S.clean(new_text).strip().replace(" ", ""))
+            if not toks:
+                raise ValueError("empty text")
+            if len({S.is_arabic(t) for t in toks}) > 1:
+                raise ValueError("one piece cannot mix Arabic and other letters")
+            cuts_arg = None
+            if has_cuts:
+                raw_cuts = q["cuts"]
+                if not isinstance(raw_cuts, (list, tuple)):
+                    raise ValueError("cuts must be a list of integers")
+                cuts_list: list[int] = []
+                for c in raw_cuts:
+                    if isinstance(c, bool) or not isinstance(c, int):
+                        raise ValueError("cuts must be integers")
+                    cuts_list.append(c)
+                if len(cuts_list) != len(toks) - 1:
+                    raise ValueError("the cuts do not match the letters")
+                if any(cuts_list[k] >= cuts_list[k + 1] for k in range(len(cuts_list) - 1)):
+                    raise ValueError("cuts must be strictly ascending")
+                if any(not (0 < c < w) for c in cuts_list):
+                    raise ValueError("cuts out of bounds")
+                cuts_arg = cuts_list
+            err = s.set_text(pid, new_text, cuts=cuts_arg)
+            if err:
+                raise ValueError(err)
+
+        if "whole" in q:
+            whole_val = q["whole"]
+            if whole_val == "all":
+                err = s.set_whole(pid, None)
+                if err:
+                    raise ValueError(err)
+            elif isinstance(whole_val, str):
+                if whole_val.strip() == "":
+                    p.pop("whole", None)
+                else:
+                    err = s.set_whole(pid, whole_val)
+                    if err:
+                        raise ValueError(err)
+            elif isinstance(whole_val, list):
+                if len(whole_val) == 0:
+                    p.pop("whole", None)
+                else:
+                    n_toks = len(p["toks"])
+                    cleaned_idx: list[int] = []
+                    for idx in whole_val:
+                        if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < n_toks):
+                            raise ValueError("invalid whole index")
+                        cleaned_idx.append(idx)
+                    p["whole"] = sorted(set(cleaned_idx))
+            elif whole_val is None:
+                p.pop("whole", None)
+            else:
+                raise ValueError("invalid whole value")
+
+        if "status" in q and q["status"] is not None:
+            st = str(q["status"])
+            if st not in ("ok", "skip"):
+                raise ValueError("invalid status")
+            p["status"] = st
+
+        p["unsure"] = False
+        p["odd"] = False
+        p["auto"] = False
+        s.save()
+        if p.get("status") == "skip":
+            picker.pick(s)
+        self.hands.pop(s.name, None)
+        store_.ready_copy(s.name).unlink(missing_ok=True)
+        return _piece_summary(s, pid)
 
     def answer(self, q):
         s = Store(q["name"])
@@ -368,6 +972,16 @@ class App:
         self.hands.pop(s.name, None)
         return {}
 
+    def hand_export(self, q):
+        """Export a handwriting as a portable .unhand ZIP archive."""
+        return store_.export_hand(q["name"])
+
+    def hand_import(self, q, data):
+        """Import a portable .unhand ZIP archive into store.HOME."""
+        imported = store_.import_hand(data, name=q.get("name"))
+        self.hands.pop(imported, None)
+        return {"name": imported}
+
     def sample(self, q):
         """A few words in this handwriting, for the list of handwritings."""
         if q["name"] in store_.ready() and not (store_.HOME / q["name"]).exists():
@@ -391,17 +1005,30 @@ class App:
     @staticmethod
     def word(lay, w, picture=True):
         return dict(id=w["id"], text=w["text"], page=w["page"], row=w["row"], table=w["table"], x=w["x"], y=w["y"], base=w["base"],
-                    w=w["img"].shape[1], h=w["img"].shape[0], z=lay.zoom.get(w.get("drawing", str(w["word"])), 1), kind=w.get("kind"), spans=lay.spans(w), img=inline(png(w["img"])) if picture else None)
+                    w=w["img"].shape[1], h=w["img"].shape[0], z=lay.zoom.get(w.get("drawing", str(w["word"])), 1), kind=w.get("kind"),
+                    color=w.get("color"), spans=lay.spans(w), img=inline(png(w["img"])) if picture else None)
+
+    @staticmethod
+    def _resolve_pen_rules(val):
+        if val is True:
+            return writer.DEFAULT_PEN_RULES
+        if isinstance(val, dict) and val:
+            return val
+        return None
 
     def preview(self, q):
         hand, i = self.hand(self.store(q["name"])), q.get("doc")
         old, typing = self.layout if i == self.paper else None, bool(q.get("typing"))
         silent = typing and not q.get("loud")  # a long text shows its steps
-        new = writer.Layout(hand, q["text"], q["paper"], q["page"], float(q["spacing"]), old=old,
+        pen_rules = self._resolve_pen_rules(q.get("pen_rules"))
+        new_size, new_margin = (float(q[k]) if q.get(k) is not None else None for k in ("size", "margin"))
+        new = writer.Layout(hand, q["text"], q["paper"], q["page"], float(q["spacing"]), size_mm=new_size, margin_mm=new_margin,
+                            old=old,
                             blanks=bool(q.get("blanks")), fresh=bool(q.get("again")), look=int(q.get("look", 1)),
                             press=int(q.get("press", 2)), typing=typing, rtl=bool(q.get("rtl")), moved=q.get("moved"),
                             drawings=lambda n: papers.drawing(i, n) if i else None, sizes=q.get("sizes"),
-                            tell=(lambda *_: None) if silent else self.tell)
+                            tell=(lambda *_: None) if silent else self.tell, diacritics=bool(q.get("diacritics", False)),
+                            fatigue=bool(q.get("fatigue", False)), pen_rules=pen_rules)
         rows = new.places(q["text"])
         words, has = [], q.get("have") == self.number  # the page keeps the pictures of words that did not change
         moved = q.get("moved") or {}
@@ -414,7 +1041,14 @@ class App:
                 known = moved.get(w["drawing"], w["drawing"]) + w["id"][len(w["drawing"]):]
                 known = known if old and known in old.words else None
             before = known if w["word"] is not None or "drawing" in w else w["id"]  # a line of a table keeps its number
-            same = has and old and (k is None or k in new.same) and before in old.words and old.words[before]["bend"] == w["bend"]
+            same = (
+                has
+                and old
+                and (k is None or k in new.same)
+                and before in old.words
+                and old.words[before]["bend"] == w["bend"]
+                and old.words[before].get("color") == w.get("color")
+            )
             line = new.lines[w["row"] if w["table"] is None else f"t{w['table']}"]
             near = f"{new.near[k]}.{part}" if k in new.near else None
             words.append(dict(self.word(new, w, not same), was=known, near=near, up=line[2]))
@@ -424,7 +1058,7 @@ class App:
             if not typing:
                 papers.keep(i, hand=q["name"], text=q["text"])
             self.made = dict(laid=q["text"], blanks=bool(q.get("blanks")), kind=q["paper"], page=q["page"], spacing=float(q["spacing"]),
-                             look=new.look, press=new.press)
+                             size_mm=new_size, margin_mm=new_margin, look=new.look, press=new.press, diacritics=new.diacritics, fatigue=new.fatigue, pen_rules=new.pen_rules)
             if typing:  # saved when the user stops for a moment
                 self.unsaved = True
             else:
@@ -435,7 +1069,7 @@ class App:
         there = {p["n"] for p in had.values()}  # drawings that the page has
         return dict(number=self.number, W=new.W, H=new.H, pages=max([new.pages] + [r["page"] + 1 for r in rows]), real=new.pages, rows=rows,
                     per=new.per, step=new.step, size=new.size, lost=[practice.label(x) for x in new.lost], paper=new.kind, gap=new.gap, top=new.top,
-                    bottom=new.bottom, margin=new.margin, words=words, stand=new.stand, sizes=new.zoom,
+                    bottom=new.bottom, margin=new.margin, margin_left=new.margin_left, margin_right=new.margin_right, words=words, stand=new.stand, sizes=new.zoom,
                     pics={i: dict(p, data=None if p["n"] in there else p["data"]) for i, p in new.pics.items()},
                     drawn=len(new.flat) - len(new.same), kept=len(new.same))
 
@@ -493,12 +1127,16 @@ class App:
         old = papers.ink(q["doc"], hand)
         papers.tidy_drawings(q["doc"], p.get("text"), old and old.laid)
         out = {k: p.get(k) for k in ("text", "hand", "ink", "sets")}
-        out["sets"] = {"look": "0", "press": "2", **(out["sets"] or {})}  # a document from before there was a choice stays as it was
+        out["sets"] = {"look": "0", "press": "2", "diacritics": bool(old.diacritics if old else False),
+                       "fatigue": bool(old.fatigue if old else False),
+                       "pen_rules": bool(old.pen_rules if old else False), **(out["sets"] or {})}  # a document from before there was a choice stays as it was
         if not old:  # the text was never written on a page
             return dict(out, doc=None)
-        new = writer.Layout(hand, old.laid, old.kind, old.page, old.spacing, old=old, blanks=True, look=old.look,
-                            press=old.press, drawings=lambda n: papers.drawing(q["doc"], n), tell=self.tell)
-        self.made = {k: getattr(old, k) for k in ("laid", "blanks", "kind", "page", "spacing", "look", "press")}
+        pen_rules = self._resolve_pen_rules(old.pen_rules if old.pen_rules is not None else out["sets"].get("pen_rules"))
+        new = writer.Layout(hand, old.laid, old.kind, old.page, old.spacing, old.size_mm, old.margin_mm, old=old, blanks=True, look=old.look,
+                            press=old.press, drawings=lambda n: papers.drawing(q["doc"], n), tell=self.tell,
+                            diacritics=bool(old.diacritics), fatigue=bool(old.fatigue), pen_rules=pen_rules)
+        self.made = {k: getattr(old, k) for k in ("laid", "blanks", "kind", "page", "spacing", "size_mm", "margin_mm", "look", "press", "diacritics", "fatigue", "pen_rules")}
         self.number += 1
         self.layout, self.paper = new, q["doc"]
         rows = new.places(old.laid)
@@ -547,17 +1185,20 @@ class App:
         return img
 
     def trace_words(self, q):
-        """Ask the agent which words are in the picture, so that they can be written instead of traced."""
+        """Ask the agent or standalone vision which words are in the picture, so that they can be written instead of traced."""
         img, key = self.picture_of(q), q["key"] + "-words"
         known = store_.reading(key)
         if known:
             return dict(text=known)
-        if not agent_here():
+        standalone = use_standalone()
+        if not standalone and not agent_here():
             raise ValueError("no agent")
         f = store_.HOME / "document-1.jpg"
         img.save(f, quality=88)
-        d = dict(id=time.time_ns() // 1000, state="waiting", key=key, files=[str(f)], want="words", size=img.size)
+        d = dict(id=time.time_ns() // 1000, state="reading" if standalone else "waiting", key=key, files=[str(f)], want="words", size=img.size)
         store_.request(d)
+        if standalone:
+            self._launch_standalone_diagram(d["id"], key, str(f), img.size)
         return dict(waiting=True, id=d["id"])
 
     def trace_write(self, q):
@@ -605,10 +1246,10 @@ class App:
 
     def again(self, q):
         lay = self.current(q)
-        new = self.word(lay, lay.again(q["id"]))
+        new = [self.word(lay, w) for w in lay.again(q["id"])]
         if self.paper:
             self.keep_ink()
-        return new
+        return dict(words=new)
 
     def pages(self, q, only=None):
         changes = {i: self.change(c) for i, c in q["changes"].items()}
@@ -621,30 +1262,97 @@ class App:
         return buf.getvalue()
 
     def pdf(self, q):
+        quality = q.get("quality") or "print"
+        if quality not in writer.PDF_PRESETS:
+            raise ValueError(f"unknown PDF quality preset: {quality}")
         buf, pages = io.BytesIO(), self.pages(q)
         self.tell("save", 0, len(pages))
-        writer.save(pages, buf)
+        writer.save(pages, buf, quality=quality)
         return buf.getvalue()
 
+    def sanitize_text(self, q):
+        """Clean pasted LLM/Markdown text into unhand syntax."""
+        raw = q.get("text", "")
+        if not isinstance(raw, str):
+            raise ValueError("text must be a string")
+        keep_headings = bool(q.get("keep_headings", True))
+        return {"text": sanitize.clean_pasted(raw, keep_headings=keep_headings)}
 
-def serve(lang, open_page):
-    url = running()
-    if url:
-        print(f"the page is already open: {url}", flush=True)
-        if open_page:
-            webbrowser.open(url)
-        return
-    if lang:
-        store_.keep(dict(lang=lang))
-    store_.refresh()
-    if store_.request().get("state") in ("waiting", "reading"):  # asked for by a page that is gone
-        store_.request(dict(store_.request(), state="stopped"))
-    app, key, seen = App(), secrets.token_urlsafe(12), {"idle": 0}
-    html = (Path(__file__).parent / "app.html").read_text("utf-8")
+    def fit_pages(self, q):
+        """Find bounded readable size/spacing/margin to fit text into target_pages."""
+        hand = self.hand(self.store(q["name"]))
+        text = q.get("text", "")
+        target = int(q["target_pages"])
+        paper = q.get("paper") or "white"
+        page = q.get("page") or "a4"
+        spacing = float(q["spacing"]) if q.get("spacing") is not None else None
+        size = float(q["size"]) if q.get("size") is not None else None
+        margin = float(q["margin"]) if q.get("margin") is not None else None
+        diacritics = bool(q.get("diacritics", False))
+        blanks = bool(q.get("blanks", False))
+        look = int(q.get("look", 1))
+        fatigue = bool(q.get("fatigue", False))
+        pen_rules, doc = self._resolve_pen_rules(q.get("pen_rules")), q.get("doc")
+        rep = writer.fit_pages_report(
+            hand, text, target, kind=paper, page=page,
+            spacing_mm=spacing, size_mm=size, margin_mm=margin,
+            blanks=blanks, diacritics=diacritics,
+            look=look, fatigue=fatigue, pen_rules=pen_rules, press=int(q.get("press", 2)), rtl=bool(q.get("rtl")),
+            old=self.layout if doc and doc == self.paper else None, drawings=lambda n: papers.drawing(doc, n) if doc else None,
+        )
+        if not rep.get("ok"):
+            raise FitPagesError(rep)
+        return {
+            k: rep[k]
+            for k in ("size_mm", "spacing_mm", "margin_mm", "pages", "current_pages", "min_pages")
+            if k in rep
+        }
+
+
+def valid_request_headers(host: str | None, origin: str | None, referer: str | None, port: int, method: str) -> bool:
+    """Reject DNS-rebinding Host headers and cross-origin POST requests."""
+    if not host:
+        return False
+    allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+    if host.strip().lower() not in allowed_hosts:
+        return False
+    if (method or "").strip().upper() == "POST":
+        allowed_origins = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        if origin is not None:
+            orig = origin.strip().lower()
+            if orig == "null" or orig not in allowed_origins:
+                return False
+        elif referer is not None:
+            ref = referer.strip().lower()
+            if not (ref.startswith(f"http://127.0.0.1:{port}/") or ref.startswith(f"http://localhost:{port}/")):
+                return False
+    return True
+
+
+def make_handler(app, key, html, seen):
     actions = {n: getattr(app, n) for n in ("alive", "keep", "state", "new", "photo", "start", "typed", "nextphoto",
                                             "questions", "answer", "finish", "practice", "textfile", "document",
                                             "rename", "hand_drop", "sample", "borrow", "preview", "again", "pdf", "picture", "log", "warm", "swaps", "stand", "move", "weigh", "work", "paper_open",
                                             "paper_drop", "thumb", "drawing", "drawing_put", "drawing_show", "trace", "trace_words", "trace_write")}
+    actions.update({
+        "vision-config": None,  # dispatched by HTTP method below
+        "vision-test": app.vision_test,
+        "ollama-models": app.ollama_models,
+        "photo-manual-text": app.photo_manual_text,
+        "letter-shapes": app.letter_shapes,
+        "pieces": app.pieces,
+        "piece-img": app.piece_img,
+        "piece-update": app.piece_update,
+        "templates": app.templates_list,
+        "template-upload": app.template_upload,
+        "template-save": app.template_save,
+        "template-delete": app.template_delete,
+        "template-bg": app.template_bg,
+        "hand-export": app.hand_export,
+        "hand-import": app.hand_import,
+        "sanitize": app.sanitize_text,
+        "fit-pages": app.fit_pages,
+    })
 
     class Page(BaseHTTPRequestHandler):
         def reply(self, code, kind, body, **more):
@@ -669,14 +1377,32 @@ def serve(lang, open_page):
             self.answer(None, self.rfile.read(size))
 
         def answer(self, q, data=b""):
+            if not valid_request_headers(
+                self.headers.get("Host"),
+                self.headers.get("Origin"),
+                self.headers.get("Referer"),
+                self.server.server_port,
+                self.command,
+            ):
+                return self.reply(403, "text/plain", b"forbidden")
             at = urlsplit(self.path)
             parts = at.path.strip("/").split("/")
-            if parts[0] != key or len(parts) > 2:
+            if not parts or parts[0] != key:
                 return self.reply(404, "text/plain", b"not found")
             seen["idle"] = 0
             if len(parts) == 1:
                 saved = json.dumps(store_.settings()).replace("<", "\\u003c")
-                return self.reply(200, "text/html; charset=utf-8", html.replace("/*SAVED*/{}", saved).encode())
+                page_html = html.replace("/*SAVED*/{}", saved).replace("__UNHAND_BASE__", f"/{quote(key, safe='')}/")
+                return self.reply(200, "text/html; charset=utf-8", page_html.encode())
+            if len(parts) >= 3 and parts[1] == "static" and self.command == "GET":
+                rel = unquote("/".join(parts[2:]))
+                found = resolve_static(rel)
+                if not found:
+                    return self.reply(404, "text/plain", b"not found")
+                body, mime = found
+                return self.reply(200, mime, body)
+            if len(parts) > 2:
+                return self.reply(404, "text/plain", b"not found")
             act, link = parts[1], {k: v[0] for k, v in parse_qs(at.query).items()}
             if act not in actions:
                 return self.reply(404, "text/plain", b"not found")
@@ -684,31 +1410,46 @@ def serve(lang, open_page):
             def work(*a):
                 with app.lock:
                     try:
-                        return actions[act](*a)
+                        return fn(*a)
                     finally:
                         app.tell(None)
+            fn = actions[act]
+            if act == "vision-config":
+                fn = app.vision_config_get if self.command == "GET" else app.vision_config_set
             try:
                 if act == "alive":
                     out = {}
-                elif act in ("photo", "textfile", "trace"):
+                elif act in ("photo", "textfile", "trace", "template-upload", "hand-import"):
                     out = work(link, data)
                 else:
                     q = link if q is not None else json.loads(data or b"{}")
                     # these must answer while something slow runs
-                    out = actions[act](q) if act in ("state", "log", "warm", "keep", "work", "thumb") else work(q)
+                    out = fn(q) if act in ("state", "log", "warm", "keep", "work", "thumb", "vision-config", "vision-test", "ollama-models", "letter-shapes", "pieces", "piece-img", "templates", "template-bg", "hand-export", "sanitize") else work(q)
+            except FitPagesError as e:
+                rep = e.report
+                more = {
+                    k: rep[k]
+                    for k in ("target_pages", "min_pages", "max_pages", "current_pages")
+                    if rep.get(k) is not None
+                }
+                return self.fail(rep.get("reason") or "cannot_fit", **more)
             except writer.MissingLetters as e:
                 return self.fail("missing", letters=e.items)
             except formula.FormulaError as e:
                 return self.fail("formula", detail=str(e))
-            except (reader.ReadError, KeyError, TypeError, ValueError, StopIteration, OSError) as e:
+            except (vision.VisionError, reader.ReadError, KeyError, TypeError, ValueError, StopIteration, OSError) as e:
                 return self.fail(str(e) or type(e).__name__)
             if act == "pdf":
                 name = re.sub(r"\s+", "-", q.get("name", "")) or "unhand"
                 return self.reply(200, "application/pdf", out,
                                   Content_Disposition=f"attachment; filename*=UTF-8''{quote(name)}.pdf")
+            if act == "hand-export":
+                name = q.get("name", "") or "unhand"
+                return self.reply(200, "application/octet-stream", out,
+                                  Content_Disposition=f"attachment; filename*=UTF-8''{quote(name)}.unhand")
             if act == "picture":
                 return self.reply(200, "image/jpeg", out)
-            if act in ("sample", "thumb"):
+            if act in ("sample", "thumb", "piece-img", "template-bg"):
                 return self.reply(200 if out else 404, "image/png", out or b"")
             if act == "nextphoto":
                 return self.reply(200, "image/jpeg", out)
@@ -719,6 +1460,25 @@ def serve(lang, open_page):
 
         def log_message(self, *_):
             pass
+
+    return Page
+
+
+def serve(lang, open_page):
+    url = running()
+    if url:
+        print(f"the page is already open: {url}", flush=True)
+        if open_page:
+            webbrowser.open(url)
+        return
+    if lang:
+        store_.keep(dict(lang=lang))
+    store_.refresh()
+    if store_.request().get("state") in ("waiting", "reading"):  # asked for by a page that is gone
+        store_.request(dict(store_.request(), state="stopped"))
+    app, key, seen = App(), secrets.token_urlsafe(12), {"idle": 0}
+    html = (Path(__file__).parent / "app.html").read_text("utf-8")
+    Page = make_handler(app, key, html, seen)
 
     class Server(ThreadingHTTPServer):
         def handle_error(self, request, address):

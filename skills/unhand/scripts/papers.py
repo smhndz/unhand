@@ -117,7 +117,8 @@ def keep_ink(i, lay, made):
     shapes = [[(*img.shape, int(base)) for img, base in parts] for parts in drawn]
     ink = [np.clip(img * 255 + .5, 0, 255).astype(np.uint8).ravel() for parts in drawn for img, _ in parts]
     data = dict(made, seed=lay.seed, size=lay.size, room=lay.room, stand=lay.stand, mood=lay.mood, flat=lay.flat, shapes=shapes, cuts=lay.cuts,
-                lean=list(lay.lean.items()), zoom=lay.zoom)
+                lean=list(lay.lean.items()), zoom=lay.zoom,
+                eq_fracs=[[None if f is None else float(f) for f in w] for w in lay.eq_fracs])
     with LOCK:
         if not (folder(i) / "paper.json").exists():
             return  # deleted meanwhile
@@ -141,8 +142,10 @@ def ink(i, hand):
             drawn[-1].append((flat[at:at + h * w].reshape(h, w).copy(), base))
             at += h * w
     return SimpleNamespace(hand=hand, drawn=drawn, flat=[[tuple(a) for a in w] for w in data["flat"]], words={}, tight={},
-                           look=data.get("look", 0), press=data.get("press", 2), mood=data.get("mood"), cuts=data.get("cuts"), lean=dict(data.get("lean", [])),
-                           zoom=data.get("zoom"),
+                           look=data.get("look", 0), press=data.get("press", 2), diacritics=bool(data.get("diacritics", False)),
+                           fatigue=bool(data.get("fatigue", False)), pen_rules=data.get("pen_rules"),
+                           mood=data.get("mood"), cuts=data.get("cuts"), eq_fracs=data.get("eq_fracs"), lean=dict(data.get("lean", [])),
+                           zoom=data.get("zoom"), size_mm=data.get("size_mm"), margin_mm=data.get("margin_mm"),
                            **{k: data[k] for k in ("laid", "blanks", "kind", "page", "spacing", "seed", "size", "room", "stand")})
 
 
