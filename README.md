@@ -19,7 +19,29 @@ There is no template to print and no AI image model. Letters and signs come from
 
 ## Install
 
-Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page, and is needed for a PDF used as your own paper.
+### One command
+
+It installs what is missing and opens the page. No Python, packages or agent needed before. Use the same command every time you want to open unhand, and leave the window open while you work.
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/smhndz/unhand/main/start.ps1 | iex
+```
+
+**macOS and Linux**, in the terminal:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/smhndz/unhand/main/start.sh | sh
+```
+
+The first time it downloads about 200 MB and takes a minute or two. The script gets [uv](https://docs.astral.sh/uv/) if you do not have it, and uv keeps Python and the packages in a folder of its own. Tried on Windows; not yet on macOS or Linux.
+
+Without an agent, you type what each of your photos says, or connect Gemini, OpenAI, Claude or Ollama in the page. The ready handwritings work at once.
+
+### In your coding agent
+
+Here the agent reads your photos for you. Needs Python 3.9 or newer, and `python -m pip install numpy opencv-python-headless pillow pymupdf`. PyMuPDF is optional: it reads typed PDF files in the page, and is needed for a PDF used as your own paper.
 
 **Claude Code**
 
